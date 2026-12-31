@@ -110,7 +110,7 @@ Or set `BUS_MODEL_URL` and `BUS_MODEL` to any service with the common "chat comp
 - Plan a trip from one place to another, or find the last bus of the night.
 - Show where subway trains are. The TTC only shares some of their arrival times.
 - Answer every question about rules. It only knows the pages it has read, and nothing about pets.
-- Answer quickly when it needs the model. That takes about 3 to 8 seconds without a graphics card.
+- Answer quickly when it needs the model. That takes about 3 to 13 seconds without a graphics card.
 
 Contains information licensed under the Open Government Licence – Toronto. The font is Jost, under
 the SIL Open Font License.
