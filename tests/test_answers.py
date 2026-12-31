@@ -5,7 +5,7 @@ import json
 
 import pytest
 
-from bus.assistant import Assistant, Plan, at_time, place_in, sign
+from bus.assistant import Assistant, Plan, at_time, place_in, short, sign
 from bus.check import made_up
 from bus.clock import clock
 from bus.feed import Alert, Prediction, Snapshot, Vehicle
@@ -86,6 +86,9 @@ def test_live_times_lateness_and_the_vehicle_to_show(ask, city):
         ("what else is near queen and spadina", Plan("others", (), "queen and spadina")),
         ("how much is a fare", Plan("rules")),
         ("can I bring a bike at 5 pm", Plan("rules")),
+        ("is the queen streetcar on detour", Plan("status", ("501",))),
+        ("dundas west station at 8:30 pm", Plan("arrivals", (), "dundas west station", NOON + 30600)),
+        ("is the elevator working at dundas west station?", Plan("lifts", (), "dundas west station")),
         ("will mine ever come", None),
     ],
 )  # fmt: skip
@@ -115,8 +118,26 @@ def test_a_route_that_does_not_stop_there(ask):
 def test_it_says_when_it_does_not_know(ask):
     assert "couldn't tell which stop" in ask("will mine ever come").text
     assert "can't plan a whole trip" in ask("how do I get to the zoo").text
+    assert "can't plan a whole trip" in ask("what bus goes from finch to union").text
     assert "last trip of the day" in ask("when is the last 501").text
     assert ask("are dogs allowed").text == "I couldn't find that on the TTC's pages."
+
+
+def test_broken_elevators(ask, city):
+    assert "no elevator or escalator alerts" in ask("elevator at dundas west station").text
+    city.alerts = [
+        Alert("Dundas West: Elevator out of service."),
+        Alert("Dundas: Elevator out of service at the other one."),
+    ]
+    found = ask("elevator at dundas west station")
+    assert found.text == "Dundas West: Elevator out of service."
+
+
+def test_long_alerts_are_cut_at_a_sentence():
+    text = "The 504 goes another way because of work on King Street West until spring. " * 9
+    cut = short(text)
+    assert text.startswith(cut) and cut.endswith("until spring.") and 100 < len(cut) <= 230
+    assert short("Detour via King.") == "Detour via King."
 
 
 def test_the_model_helps_with_an_unclear_question(ask):

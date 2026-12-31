@@ -41,7 +41,7 @@ CANNOT = [
         "Ask me about a time instead, such as “510 at Spadina and Queen at 1 am”.",
     ),
     (
-        r"how (?:do|can|would) i get (?:to|from)|directions|fastest way|\btrip from\b",
+        r"how (?:do|can|would) i get (?:to|from)|directions|fastest way|\bfrom .+ to \w+",
         "I can't plan a whole trip yet. I can tell you what's coming at a stop, "
         "how a route is doing, and what the TTC's rules are.",
     ),
@@ -127,6 +127,14 @@ def place_in(text: str) -> str:
     return re.split(r"\b(?:at|near|from|by|around)\s+", found[-1])[-1].strip() if found else ""
 
 
+def short(alert: str, limit: int = 230) -> str:
+    """The first sentences of an alert. Some of them are as long as a letter."""
+    if len(alert) <= limit:
+        return alert
+    end = alert.rfind(". ", 0, limit)
+    return alert[: end + 1] if end > 60 else alert[:limit].rsplit(" ", 1)[0] + "…"
+
+
 def _list(items: list[str]) -> str:
     return items[0] if len(items) == 1 else f"{', '.join(items[:-1])} and {items[-1]}"
 
@@ -167,12 +175,17 @@ class Assistant:
         routes = tuple(self.places.routes_in(text))
         place, when = place_in(text), at_time(text, now)
         there = bool(place and self.places.find(place))
+        if not there and routes and re.search(STATUS, low):
+            return Plan("status", routes)
         if not there and not re.search(RULES, low):
             # "king and bathurst" on its own, or "504 king and bathurst".
-            rest = re.sub(r"\b\d{1,3}[a-z]?\b", " ", low)
+            rest = re.sub(r"\b(?:at\s+)?\d{1,2}(?::\d\d)?\s*[ap]\.?m\b\.?|\btomorrow\b", " ", low)
+            rest = re.sub(r"\b\d{1,3}[a-z]?\b", " ", rest)
             rest = re.sub(rf"{WHEN}|{STATUS}|\b(?:is|the|bus|streetcar|a|will|there)\b", " ", rest)
             if self.places.find(rest):
                 place, there = rest.strip(" ?.!,"), True
+        if there and re.search(r"elevator|escalator|\blift", low):
+            return Plan("lifts", (), place)
         others = re.search(OTHERS, low)
         if there:
             if re.search(RULES, low) and not routes and not re.search(WHEN, low):
@@ -229,6 +242,8 @@ class Assistant:
                 found = Answer(LOST, kind="none")
             elif plan.kind == "rules":
                 found = await self.about_rules(text)
+            elif plan.kind == "lifts":
+                found = self.about_lifts(plan)
             elif plan.kind == "status":
                 found = self.about_routes(plan, now)
             else:
@@ -323,7 +338,21 @@ class Assistant:
         return " ".join(w if w in small else w.capitalize() for w in place.split())
 
     def _alerts(self, routes: set[str]) -> list[str]:
-        return [a.text for a in self.city.alerts if a.routes & routes]
+        return [short(a.text) for a in self.city.alerts if a.routes & routes]
+
+    def about_lifts(self, plan: Plan) -> Answer:
+        """Elevators and escalators. Their alerts start with the station's name."""
+        name = [w for w in words(plan.place) if w != "station"]
+        broken = [
+            short(a.text)
+            for a in self.city.alerts
+            if re.search("elevator|escalator", a.text.lower())
+            and words(a.text.partition(":")[0].lower().replace("station", "")) == name
+        ]
+        corner = self._corner(plan.place)
+        text = "\n".join(broken) or f"The TTC has no elevator or escalator alerts for {corner}."
+        stops = [s.id for s in self.places.find(plan.place)]
+        return Answer(text, kind="lifts", stops=stops, place=plan.place)
 
     def about_routes(self, plan: Plan, now: float) -> Answer:
         lines, seen = [], []
@@ -335,7 +364,7 @@ class Assistant:
             if count is None:
                 line = f"{label}: the TTC's live times aren't available right now."
             elif info.kind == "subway":
-                line = f"{label}: the TTC doesn't share where its trains are."
+                line = f"{label}: I can only see alerts, not where the trains are."
             elif not count:
                 line = f"{label}: I can't see any vehicles on it right now."
             else:
@@ -346,7 +375,7 @@ class Assistant:
                 if (now_is["most_late"] or 0) >= max(300, (usual or 0) + 180):
                     line += f" The latest one is {_lateness(now_is['most_late'])}."
             lines.append(line)
-            lines += now_is["alerts"][:3] or ["No alerts from the TTC."]
+            lines += [short(a) for a in now_is["alerts"][:3]] or ["No alerts from the TTC."]
             seen += [v.id for v in self.city.vehicles if v.route == route]
         routes = list(plan.routes)
         return Answer("\n".join(lines), kind="status", vehicles=seen, routes=routes)
