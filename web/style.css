@@ -97,10 +97,12 @@ label { display: block; margin-bottom: 0.45rem; font-weight: 500; }
 .route.line1 { background: #f8c300; color: var(--ink); }
 .route.line2 { background: #00843d; }
 .route.line4 { background: #9b2f8f; }
+.route.line5 { background: #b8561a; }
+.route.line6 { background: #5f6a70; }
 .way { line-height: 1.2; min-width: 0; }
 .way small { display: block; color: var(--soft); font-size: 0.94rem; margin-top: 0.15rem; }
-.way .live { color: var(--live); font-weight: 500; }
-.way .live::before {
+.way .live, .leg .live { color: var(--live); font-weight: 500; }
+.way .live::before, .leg .live::before {
   content: "";
   display: inline-block;
   width: 0.5rem;
@@ -112,6 +114,28 @@ label { display: block; margin-bottom: 0.45rem; font-weight: 500; }
 .due { text-align: right; line-height: 1.1; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .due b { font-size: 1.45rem; font-weight: 600; }
 .due small { display: block; color: var(--soft); font-size: 0.94rem; margin-top: 0.15rem; }
+.when {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  width: 100%;
+  padding: 0.5rem 0;
+  border: 0;
+  border-bottom: 2px solid var(--ink);
+  background: none;
+  text-align: left;
+}
+.when b { font-size: 1.45rem; font-weight: 600; }
+.when:hover b { color: var(--night); }
+.steps { list-style: none; margin: 0; padding: 0; line-height: 1.25; }
+.steps li { display: grid; grid-template-columns: 3.4rem 1fr; gap: 0 0.8rem; align-items: center; padding: 0.7rem 0; border-bottom: 1px solid var(--rule); }
+.steps .route { padding: 0.25rem 0; }
+.steps .route.subway { padding: 0; }
+.steps .walk { padding: 0.45rem 0; color: var(--soft); }
+.foot { justify-self: center; width: 0; height: 1.3rem; border-left: 5px dotted #9aa5a9; }
+.leg small { display: block; color: var(--soft); font-size: 0.94rem; margin: 0.2rem 0; }
+.leg b { font-weight: 600; font-variant-numeric: tabular-nums; }
+#answer .or { margin: 1.4rem 0 0; font-weight: 500; }
 .note { background: #fdf0d2; border-radius: 6px; padding: 0.6rem 0.8rem; }
 .checked { color: var(--soft); font-size: 0.94rem; }
 table { border-collapse: collapse; width: 100%; font-size: 0.94rem; margin: 0.5rem 0; }

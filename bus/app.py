@@ -3,6 +3,7 @@
 import asyncio
 import json
 import logging
+import os
 import time
 from collections import defaultdict, deque
 from contextlib import asynccontextmanager, suppress
@@ -51,7 +52,7 @@ class World:
 
 async def watch(app: FastAPI) -> None:
     """Keep up with the live feeds. One bad reply is normal, so it just tries again."""
-    checked, recorder = 0.0, Recorder(DATA / "history.db")
+    checked, recorder = 0.0, Recorder(DATA / "history.db", share=8)
     async with httpx.AsyncClient(timeout=12) as client:
         while True:
             started = time.time()
@@ -60,6 +61,7 @@ async def watch(app: FastAPI) -> None:
                 news = await feed.snapshot(client)
                 await asyncio.to_thread(world.city.update, news)
                 await asyncio.to_thread(recorder.update, world.city, news)
+                await asyncio.to_thread(world.helper.planner.get_ready, started)
                 if started - checked > 60:
                     world.city.alerts = await feed.current_alerts(client, started)
                     checked = started
@@ -127,6 +129,7 @@ class Before(BaseModel):
     kind: str = Field("arrivals", max_length=20)
     routes: list[str] = Field([], max_length=10)
     place: str = Field("", max_length=120)
+    to: str = Field("", max_length=120)
 
 
 class Question(BaseModel):
@@ -155,7 +158,9 @@ async def ask(question: Question, request: Request) -> dict:
     before = None
     if b:
         routes = tuple(r for r in b.routes if r in places.schedule.routes)
-        before = Plan(b.kind, routes, b.place if b.place and places.find(b.place) else "")
+        spot = request.app.state.world.helper.spot
+        place, to = (p if p and spot(p) else "" for p in (b.place, b.to))
+        before = Plan(b.kind, routes, place, to=to)
     return asdict(await request.app.state.world.helper.answer(question.text, None, before))
 
 
@@ -206,7 +211,8 @@ app.mount("/", StaticFiles(directory=ROOT / "web", html=True))
 def main() -> None:
     import uvicorn
 
-    uvicorn.run(app, host="127.0.0.1", port=8300)
+    host, port = os.environ.get("HOST", "127.0.0.1"), int(os.environ.get("PORT", "8300"))
+    uvicorn.run(app, host=host, port=port)
 
 
 if __name__ == "__main__":

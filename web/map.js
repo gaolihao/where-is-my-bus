@@ -23,7 +23,7 @@ export class CityMap {
     this.traffic = box.querySelector("#traffic")
     this.x = 0; this.y = 0; this.zoom = 0.02
     this.lines = []; this.stops = []; this.vehicles = new Map()
-    this.chosen = new Set(); this.pins = new Set(); this.marked = new Set()
+    this.chosen = new Set(); this.pins = new Set(); this.marked = new Set(); this.way = []
     this.fingers = new Map()
     this.touched = false
     new ResizeObserver(() => this.resize()).observe(box)
@@ -101,9 +101,10 @@ export class CityMap {
     const goal = {
       x: (Math.max(...xs) + Math.min(...xs)) / 2,
       y: (Math.max(...ys) + Math.min(...ys)) / 2,
-      zoom: Math.min(0.55, (this.w - 90) / (wide || 1), (this.h - 110) / (tall || 1)),
+      zoom: Math.min(0.55, (this.w - 90) / (wide || 1), (this.h - 120) / (tall || 1)),
     }
     if (now) goal.zoom = Math.min(this.w / wide, this.h / tall)
+    else goal.y -= 20 / goal.zoom // stay clear of the buttons along the top
     this.glide(goal, now)
   }
 
@@ -224,7 +225,16 @@ export class CityMap {
     this.rolling = requestAnimationFrame(step)
   }
 
+  // One way across the city, a line for each vehicle.
+  travel(rides) {
+    this.chosen = new Set(); this.pins = new Set(); this.marked = new Set()
+    this.way = rides.map(r => ({ ...r, path: r.path.map(at => metres(...at)) }))
+    this.touched = true
+    this.show(this.way.flatMap(r => r.path))
+  }
+
   point({ routes = [], stops = [], vehicles = [] }) {
+    this.way = []
     this.chosen = new Set(routes); this.pins = new Set(stops); this.marked = new Set(vehicles)
     const places = stops.map(s => this.where.get(s)).filter(Boolean)
     const middle = places[0]
@@ -264,7 +274,7 @@ export class CityMap {
     g.fill(this.land)
     g.lineJoin = g.lineCap = "round"
     const grow = Math.max(1, Math.min(2.2, this.zoom * 9))
-    const some = this.chosen.size > 0
+    const some = this.chosen.size > 0 || this.way.length > 0
     for (const l of this.lines) {
       if (isNight(l.id) || this.chosen.has(l.id)) continue
       const rail = COLOURS[l.id]
@@ -278,6 +288,17 @@ export class CityMap {
       if (!this.chosen.has(l.id)) continue
       g.strokeStyle = "#fff"; g.lineWidth = 9 * px; g.stroke(l.path)
       g.strokeStyle = COLOURS[l.id] || paint(l.id, l.kind); g.lineWidth = 5 * px; g.stroke(l.path)
+    }
+    for (const [colour, wide] of [["#fff", 11], ["", 6.5]]) for (const r of this.way) {
+      g.beginPath()
+      r.path.forEach((at, i) => g[i ? "lineTo" : "moveTo"](...at))
+      g.strokeStyle = colour || COLOURS[r.route] || paint(r.route, r.kind); g.lineWidth = wide * px
+      g.stroke()
+    }
+    // A ring wherever you get on or off.
+    for (const r of this.way) for (const at of [r.path[0], r.path.at(-1)]) {
+      g.beginPath(); g.arc(...at, 7 * px, 0, 7); g.fillStyle = "#fff"; g.fill()
+      g.lineWidth = 3.5 * px; g.strokeStyle = "#15181a"; g.stroke()
     }
     g.setTransform(this.dots, 0, 0, this.dots, 0, 0)
     this.drawNames(g)
@@ -342,7 +363,7 @@ export class CityMap {
       g.beginPath(); g.arc(x, y, 11, 0, 7); g.fillStyle = "#15181a"; g.fill()
       g.beginPath(); g.arc(x, y, 5, 0, 7); g.fillStyle = "#fff"; g.fill()
     }
-    const some = this.chosen.size || this.marked.size
+    const some = this.chosen.size || this.marked.size || this.way.length
     const close = this.zoom > 0.055
     const order = [...this.vehicles.values()].map(v => [this.marked.has(v.id) ? 2 : this.chosen.has(v.route) ? 1 : 0, v])
     order.sort((a, b) => a[0] - b[0])

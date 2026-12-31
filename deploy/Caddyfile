@@ -1,0 +1,5 @@
+{$DOMAIN} {
+	# What the server has been asked is only for people on the server.
+	respond /healthz 404
+	reverse_proxy bus:8300
+}

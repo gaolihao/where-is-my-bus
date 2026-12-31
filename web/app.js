@@ -69,10 +69,33 @@ function writing(text) {
 
 const note = text => make("p", "note", text.replace(/^Note: /, ""))
 
+function drawWay(way, i) {
+  const list = make("ol", "steps")
+  const walk = minutes => { if (minutes >= 2) list.append(make("li", "walk", make("span", "foot"), `Walk ${minutes} min`)) }
+  for (const r of way.rides) {
+    walk(r.walk)
+    const side = r.side && r.side[0].toUpperCase() + r.side.slice(1)
+    const to = [side, r.to && `to ${r.to}`].filter(Boolean).join(" ")
+    const stops = `${r.stops} stop${r.stops === 1 ? "" : "s"}`
+    const state = make("small", "", r.live ? make("span", "live", "Live") : "Scheduled", `, ${to}, ${stops}`)
+    list.append(make("li", "", badge(r.route, r.kind), make("div", "leg",
+      make("div", "", make("b", "", time(r.leaves)), ` ${r.from}`), state,
+      make("div", "", make("b", "", time(r.arrives)), ` ${r.off}`))))
+  }
+  walk(way.walk)
+  const took = Math.round((way.arrives - way.leaves) / 60)
+  const head = make("button", "when", make("b", "", `${time(way.leaves)} to ${time(way.arrives)}`), make("span", "", `${took} min`))
+  head.type = "button"
+  head.addEventListener("click", () => map.travel(way.rides))
+  return make("section", "", i ? make("p", "or", "Or, with fewer changes") : "", head, list)
+}
+
 function show(answer) {
   board = []
   const inside = []
-  if (answer.rows.length) {
+  if (answer.ways?.length) {
+    inside.push(make("h2", "", answer.title), ...answer.ways.map(drawWay), ...answer.notes.map(note))
+  } else if (answer.rows.length) {
     inside.push(make("h2", "", answer.title), drawBoard(answer.rows), ...answer.notes.map(note))
   } else inside.push(...writing(answer.text))
   for (const { title, link } of answer.links) {
@@ -116,8 +139,9 @@ async function ask(text) {
   $("answer").classList.remove("waiting")
   show(answer)
   if (answer.failed) return
-  if (answer.place || answer.routes.length) before = { kind: answer.kind, routes: answer.routes, place: answer.place }
-  if (answer.stops.length || answer.routes.length) {
+  if (answer.place || answer.to || answer.routes.length) before = { kind: answer.kind, routes: answer.routes, place: answer.place, to: answer.to }
+  if (answer.ways.length) map.travel(answer.ways[0].rides)
+  else if (answer.stops.length || answer.routes.length) {
     const routes = answer.routes.length ? answer.routes : answer.rows.map(r => r.route)
     map.point({ routes: answer.stops.length && !answer.routes.length ? [] : routes, stops: answer.stops, vehicles: answer.stops.length ? answer.vehicles : [] })
   }
@@ -138,7 +162,7 @@ const map = new CityMap($("map"), (vehicle, stop) => {
   )
   $("answer").querySelector(".route").style.padding = "0.15rem 0.6rem"
   before = { kind: "status", routes: [vehicle.route], place: "" }
-  map.chosen = new Set([vehicle.route]); map.marked = new Set([vehicle.id]); map.pins = new Set()
+  map.way = []; map.chosen = new Set([vehicle.route]); map.marked = new Set([vehicle.id]); map.pins = new Set()
   map.draw()
 })
 
@@ -161,7 +185,7 @@ $("tries").addEventListener("click", e => {
 })
 $("closer").addEventListener("click", () => map.closer(1.6))
 $("farther").addEventListener("click", () => map.closer(1 / 1.6))
-$("whole").addEventListener("click", () => { map.chosen.clear(); map.marked.clear(); map.pins.clear(); map.whole() })
+$("whole").addEventListener("click", () => { map.way = []; map.chosen.clear(); map.marked.clear(); map.pins.clear(); map.whole() })
 
 try {
   await map.load()

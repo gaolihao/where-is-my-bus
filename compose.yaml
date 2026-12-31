@@ -1,0 +1,22 @@
+# The whole thing in one container:   docker compose up --build
+# Then open http://localhost:8300. The first start takes a few minutes.
+services:
+  bus:
+    build: .
+    ports: ["127.0.0.1:8300:8300"]
+    environment:
+      # Any service with the common "chat completions" format. It works without one too.
+      BUS_MODEL_URL: ${BUS_MODEL_URL:-}
+      BUS_MODEL: ${BUS_MODEL:-}
+      BUS_MODEL_KEY: ${BUS_MODEL_KEY:-}
+    volumes: ["data:/app/data"]
+    restart: unless-stopped
+    read_only: true
+    tmpfs: [/tmp:size=16m]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    logging:
+      options: { max-size: 10m, max-file: "3" }
+
+volumes:
+  data:

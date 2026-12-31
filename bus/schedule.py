@@ -230,6 +230,32 @@ class Schedule:
         ).fetchone()
         return Trip(*row) if row else None
 
+    def trip_number(self, n: int) -> Trip:
+        return Trip(
+            *self.db.execute(
+                "SELECT n, id, route, service, sign, last FROM trips WHERE n = ?", (n,)
+            ).fetchone()
+        )
+
+    def shape_of(self, trip_id: str) -> list[tuple[float, float]]:
+        """The line a trip follows on the map."""
+        return self.db.execute(
+            "SELECT lat, lon FROM shapes WHERE id = (SELECT shape FROM trips WHERE id = ?) "
+            "ORDER BY seq",
+            (trip_id,),
+        ).fetchall()
+
+    def day(self, day: date) -> Iterator[tuple[int, str, str, int]]:
+        """Every visit to every stop on one service day: trip, route, stop and time."""
+        services = sorted(self.running(day))
+        marks = ",".join("?" * len(services))
+        # CROSS JOIN keeps SQLite from starting with the 6.4 million calls.
+        return self.db.execute(
+            "SELECT t.n, t.route, c.stop, c.at FROM trips t CROSS JOIN calls c ON c.trip = t.n "
+            f"WHERE t.service IN ({marks}) ORDER BY t.n, c.seq",
+            services,
+        )
+
     def calls_of(self, trip: Trip) -> dict[int, tuple[str, int]]:
         """Every stop of one trip: its place in line, then the stop and the time."""
         rows = self.db.execute("SELECT seq, stop, at FROM calls WHERE trip = ?", (trip.n,))

@@ -90,6 +90,15 @@ class City:
     def fresh(self, now: float) -> bool:
         return now - self.at < STALE
 
+    def news(self, now: float) -> tuple[dict[int, float], set[int]]:
+        """How late each trip is running, and the ones that were cancelled, for planning a way."""
+        if not self.fresh(now):
+            return {}, set()
+        known = self._trips
+        late = {known[t][0].n: s for t, s in self.late.items() if known.get(t)}
+        gone = {trip.n for t in self._cancelled if (trip := self.schedule.trip(t))}
+        return late, gone
+
     def arrivals(
         self, stops: list[str], now: float, routes: set[str] | None = None, limit: int = 6
     ) -> list[Arrival]:

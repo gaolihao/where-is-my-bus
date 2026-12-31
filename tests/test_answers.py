@@ -117,11 +117,85 @@ def test_a_route_that_does_not_stop_there(ask):
     )
 
 
+def test_a_trip_with_its_steps(ask):
+    found = ask("how do i get from queen and bathurst to queen and university?")
+    assert found.kind == "trip" and found.title.endswith("to Queen St West at University Ave")
+    [way] = found.ways
+    [ride] = way["rides"]
+    assert (ride["route"], ride["from"]) == ("501", "Queen St West at Bathurst St")
+    assert way["arrives"] == NOON + 900 and len(ride["path"]) >= 2
+    assert "12:05 pm: take the **501** east to Neville Park" in found.text
+
+
+def test_a_trip_uses_the_live_times(ask, city):
+    city.update(Snapshot(NOON, [], [Prediction("q1", "501", "4400", {1: NOON + 900})]))
+    [way] = ask("queen and bathurst to queen and university").ways
+    assert way["rides"][0]["leaves"] == NOON + 900 and way["rides"][0]["live"]
+
+
+def test_a_trip_asks_where_you_are(ask):
+    found = ask("how do i get to queen and university")
+    assert "Where are you starting from?" in found.text and found.to == "queen and university"
+    before = Plan("trip", to=found.to)
+    assert ask("queen and bathurst", before=before).ways
+    assert "couldn't find “narnia”" in ask("how do i get from queen and bathurst to narnia").text
+
+
+def test_being_there_by_a_time(ask):
+    [way] = ask("queen and bathurst to queen and university by 12:36 pm").ways
+    assert way["rides"][0]["leaves"] == NOON + 25 * 60
+
+
+def test_first_and_last(ask):
+    found = ask("when is the last 501 at queen and spadina tonight")
+    assert found.title == "Last at Queen and Spadina, Thursday night"
+    assert [r["at"] for r in found.rows] == [NOON + 45000] and "12:30 am" in found.text
+    found = ask("first 501 tomorrow at queen and spadina")
+    assert "Friday" in found.title and found.rows[0]["at"] == NOON + 86400 + 600
+    # At ten past midnight, last night's bus is still the last one.
+    assert ask("last 501 at queen and spadina", now=NOON + 43800).rows[0]["at"] == NOON + 45000
+
+
+@pytest.mark.parametrize(
+    ("text", "kind", "place", "to"),
+    [
+        ("i'm at queen and bathurst and need to be at queen and university by 1 pm", "trip", "queen and bathurst", "queen and university"),
+        ("i live near queen and bathurst and work at queen and university, how should i commute", "trip", "queen and bathurst", "queen and university"),
+        ("queen and bathurst -> queen and university", "trip", "queen and bathurst", "queen and university"),
+        ("can you take me from the rom to the cn tower", "trip", "the rom", "the cn tower"),
+        ("the final 501 at queen and spadina", "last", "queen and spadina", ""),
+        ("what time is the earliest bus at queen and spadina on friday", "first", "queen and spadina", ""),
+        ("does the 501 still run after midnight at queen and spadina", "last", "queen and spadina", ""),
+        ("how much is the fare from queen and spadina to queen and university", "rules", "", ""),
+        ("is the 501 late from queen and bathurst to queen and university", "status", "", ""),
+    ],
+)  # fmt: skip
+def test_many_ways_to_ask(city, places, text, kind, place, to):
+    plan = Assistant(city, places, RULES).quick_plan(text, NOON)
+    assert (plan.kind, plan.place, plan.to) == (kind, place, to)
+
+
+def test_the_last_one_needs_a_stop(ask):
+    found = ask("when is the last 501")
+    assert "Where would you catch the last 501?" in found.text
+    before = Plan(found.kind, ("501",))
+    assert "12:30 am" in ask("at queen and spadina", before=before).text
+
+
+def test_a_route_that_never_stops_running():
+    from datetime import date
+
+    from bus.clock import day_start
+    from bus.live import Arrival
+
+    start = day_start(date(2026, 12, 30)) + 12 * 3600
+    calls = [Arrival("320", "x", None, start + 1800 * i, False) for i in range(48)]
+    assert Assistant._gap(calls, date(2026, 12, 30)) is None
+    assert Assistant._gap(calls[:20] + calls[30:], date(2026, 12, 30)) == (calls[19], calls[30])
+
+
 def test_it_says_when_it_does_not_know(ask):
     assert "couldn't tell which stop" in ask("will mine ever come").text
-    assert "can't plan a whole trip" in ask("how do I get to the zoo").text
-    assert "can't plan a whole trip" in ask("what bus goes from finch to union").text
-    assert "last trip of the day" in ask("when is the last 501").text
     assert ask("are dogs allowed").text == "I couldn't find that on the TTC's pages."
 
 
@@ -160,7 +234,7 @@ def test_a_broken_model_never_breaks_the_answer(ask, bad):
 
 
 def test_the_model_only_points_at_the_page(ask):
-    found = ask("how much is a fare", {"pieces": [1]})
+    found = ask("how much is a fare", {"pieces": [1]}, {"answers": True})
     assert found.by == "model"
     assert found.text.endswith("| Pay with | Adult\n| Cash | $3.35\n| Card | $3.30")
     assert found.links[0]["link"] == "https://ttc/fares"
@@ -168,9 +242,19 @@ def test_the_model_only_points_at_the_page(ask):
 
 def test_a_price_question_gets_the_price_table(city, places):
     page = "Fares are paid by card or cash.\n| Pay with | Adult\n| Cash | $3.35"
-    helper = Assistant(city, places, Rules([Passage("Fares", "x", page)]), Pretend({"pieces": [1]}))
+    helper = Assistant(
+        city,
+        places,
+        Rules([Passage("Fares", "x", page)]),
+        Pretend({"pieces": [1]}, {"answers": True}),
+    )
     found = asyncio.run(helper.answer("how much is a fare in cash", NOON))
     assert found.text.endswith("| Pay with | Adult\n| Cash | $3.35")
+
+
+def test_a_second_look_throws_out_a_line_about_something_else(ask):
+    found = ask("can i juggle on a bike", {"pieces": [1]}, {"answers": False})
+    assert found.text.startswith("I couldn't find that") and not found.links
 
 
 def test_when_no_line_answers_it_says_so(ask):
@@ -190,7 +274,7 @@ def test_a_corner_nobody_mentioned_is_ignored(ask):
 
 
 def test_rules_answers_are_saved_but_arrivals_never_are(city, places):
-    model = Pretend(ModelError("busy"), {"pieces": [1]}, "never used")
+    model = Pretend(ModelError("busy"), {"pieces": [1]}, {"answers": True}, "never used")
     helper = Assistant(city, places, RULES, model)
 
     def go(text):
@@ -199,7 +283,7 @@ def test_rules_answers_are_saved_but_arrivals_never_are(city, places):
     assert not go("how much is a fare").saved
     assert not go("how much is a fare").saved  # the first one failed, so it asks again
     assert go("How much is a FARE?").saved
-    assert len(model.asked) == 2
+    assert len(model.asked) == 3
     assert not go("next 501 at queen and spadina").saved
     assert not go("next 501 at queen and spadina").saved
 
@@ -212,6 +296,9 @@ def test_a_list_keeps_its_heading_and_a_table_stays_whole():
         "| A | B\n| 1 | 2",
     ]
     assert plain("| Pay with | Adult | Youth\n| Cash | $3 | $2") == "Cash: Adult $3, Youth $2"
+    # A missing price must not move the next one under the wrong heading, or stop everything.
+    assert plain("| Pay with | Adult | Youth |\n| Card | | $2 |\n| | | |") == "Card: Youth $2"
+    assert plain("| Reader | Machine |\n| | |") == "| Reader | Machine |\n| | |"
 
 
 def test_times_places_and_signs():

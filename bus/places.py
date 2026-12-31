@@ -23,6 +23,22 @@ SAME = {
     "n": "north",
     "s": "south",
 }
+# Famous places that no stop is named after.
+LANDMARKS = {
+    "cn tower": (43.6426, -79.3871), "rogers centre": (43.6414, -79.3894),
+    "scotiabank arena": (43.6435, -79.3791), "eaton centre": (43.6544, -79.3807),
+    "casa loma": (43.6780, -79.4094), "royal ontario museum": (43.6677, -79.3948),
+    "rom": (43.6677, -79.3948), "art gallery of ontario": (43.6536, -79.3925),
+    "ago": (43.6536, -79.3925), "distillery district": (43.6503, -79.3596),
+    "kensington market": (43.6547, -79.4005), "st lawrence market": (43.6487, -79.3716),
+    "university of toronto": (43.6629, -79.3957), "u of t": (43.6629, -79.3957),
+    "york university": (43.7741, -79.4998), "city hall": (43.6525, -79.3835),
+}  # fmt: skip
+NICKNAMES = {
+    "the airport": "pearson airport", "airport": "pearson airport", "the zoo": "toronto zoo",
+    "stc": "scarborough town centre", "yonge and bloor": "bloor station",
+    "bloor yonge": "bloor station", "bloor and yonge": "bloor station",
+}  # fmt: skip
 # True of so many stops that they say nothing about which one is meant.
 WEAK = {
     "st", "ave", "rd", "dr", "blvd", "cres", "crt", "pkwy", "at", "and", "the", "side", "stop",

@@ -68,7 +68,7 @@ RULES = [
     ("can i take my bike on a bus", r"(?i)rack"),
     ("can i take my bike on the subway at 5 pm on a weekday", r"before 6:30 a\.m\."),
     ("what do i do if i lose my presto card", r"(?i)report|register|protect|call|contact|website"),
-    ("are dogs allowed on the subway", None),
+    ("are dogs allowed on the subway", r"an animal during"),
     ("what is the fine for smoking at a stop", None),
     ("how much does a taxi cost", None),
     ("what is the phone number of the mayor", None),
@@ -107,6 +107,35 @@ NEW_RULES = [
     ("how old is the ttc's oldest streetcar driver", None),
     ("what time does the cn tower close", None),
 ]
+# Written when trips and first and last buses were added, before trying any of them.
+TRIPS = [
+    ("whats the quickest way from kipling to the zoo", "trip", "kipling", "zoo"),
+    ("im at yonge and eglinton and need to be at union by 9 am", "trip", "yonge eglinton", "union"),
+    ("bathurst station -> rogers centre", "trip", "bathurst station", "rogers centre"),
+    ("heading to pearson airport from finch station, which bus", "trip", "finch station", "pearson airport"),
+    ("sherbourne to yorkdale", "trip", "sherbourne station", "yorkdale"),
+    ("can you take me from the rom to the distillery district", "trip", "rom", "distillery district"),
+    ("i live near jane and finch and work at king and bay, how should i commute", "trip", "jane finch", "king bay"),
+    ("directions to casa loma", "trip", "", "casa loma"),
+    ("last subway from union", "last", "union", ""),
+    ("whens the final 29 at dufferin station", "last", "dufferin station", ""),
+    ("what time is the earliest bus at jane and finch on saturday", "first", "jane finch", ""),
+    ("does the 504 still run after midnight at king and bathurst", "last", "king bathurst", ""),
+    ("when does the subway open at finch station", "first", "finch station", ""),
+    ("what time does the 510 start running from spadina station", "first", "spadina station", ""),
+]  # fmt: skip
+LATEST_RULES = [
+    ("is my puppy allowed at 9 am on a tuesday", r"with an animal during peak"),
+    ("can i take a cat in a carrier on the subway", r"enclosed container"),
+    ("do i pay for my 8 year old", r"(?i)12 and under"),
+    ("what's the fare for a 67 year old", r"\$2\.25"),
+    ("is smoking allowed at stations", r"shall smoke"),
+    ("can i drink beer on the streetcar", None),
+    ("can i skateboard in the station", r"(?i)skate-?board"),
+    ("what is the fine for not paying", r"(?i)penalt|set fine|liable"),
+    ("who won the raptors game", None),
+    ("can i rent a car at union", None),
+]
 NOT_FOUND = re.compile(r"(?i)couldn't find|could not find|couldn't tell")
 
 
@@ -132,6 +161,21 @@ async def sorting(
     return results
 
 
+async def trips(helper: Assistant, now: float) -> list[tuple[bool, str, str, float]]:
+    results = []
+    for text, kind, place, to in TRIPS:
+        started = time.perf_counter()
+        plan, _ = await helper.plan(text, now, None)
+        took = time.perf_counter() - started
+        said = f"{plan.kind} {plan.place!r} to {plan.to!r}" if plan else "none"
+        right = bool(plan) and plan.kind == kind
+        for wanted, got in ((place, plan.place), (to, plan.to)) if right else ():
+            a, b = (helper.spot(x) if x else None for x in (wanted, got))
+            right &= (a and a.stops) == (b and b.stops) and bool(a) == bool(wanted)
+        results.append((right, text, said, took))
+    return results
+
+
 async def rules(helper: Assistant, questions: list) -> list[tuple[bool, str, str, float]]:
     results = []
     for text, wanted in questions:
@@ -150,6 +194,7 @@ async def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("-v", action="store_true", help="show every answer, not just wrong ones")
     parser.add_argument("--without", action="store_true", help="leave the model out")
+    parser.add_argument("--latest", action="store_true", help="only the newest questions")
     options = parser.parse_args()
     schedule = Schedule(DATA / "schedule.db")
     pages = Rules.open(DATA / "rules.json")
@@ -161,12 +206,14 @@ async def main() -> None:
         model = Model(local.url, local.weights.stem)
     print(f"Language model: {model.name if model else 'none'}")
     helper = Assistant(City(schedule), places, pages, model)
-    for name, results in (
-        ("Understanding", await sorting(helper, time.time(), SORTING)),
-        ("Rules", await rules(helper, RULES)),
-        ("New questions, understanding", await sorting(helper, time.time(), NEW_SORTING)),
-        ("New questions, rules", await rules(helper, NEW_RULES)),
-    ):
+    sets = {} if options.latest else {
+        "Understanding": sorting(helper, time.time(), SORTING + NEW_SORTING),
+        "Rules": rules(helper, RULES + NEW_RULES),
+    }  # fmt: skip
+    sets["Newest questions, trips and last buses"] = trips(helper, time.time())
+    sets["Newest questions, rules"] = rules(helper, LATEST_RULES)
+    for name, asking in sets.items():
+        results = await asking
         took = [r[3] for r in results]
         print(f"\n{name}: {sum(r[0] for r in results)} of {len(results)} right", end="")
         slow = [t for t in took if t > 0.1]
