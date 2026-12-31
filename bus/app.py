@@ -22,6 +22,7 @@ from .assistant import Assistant, Plan
 from .clock import TORONTO
 from .drawing import lines
 from .live import City
+from .local import LocalModel
 from .measure import Recorder
 from .model import Model
 from .places import Places
@@ -67,6 +68,17 @@ async def watch(app: FastAPI) -> None:
             await asyncio.sleep(max(1, EVERY - (time.time() - started)))
 
 
+async def wake(app: FastAPI) -> None:
+    """Start the model on this computer. Questions can be asked while it's getting ready."""
+    local: LocalModel = app.state.local
+    if await local.start():
+        app.state.model = Model(local.url, local.weights.stem)
+        app.state.world.helper.model = app.state.model
+        log.info("%s is ready", local.weights.stem)
+    else:
+        log.warning("The model on this computer didn't start, so it's not used.")
+
+
 async def renew(app: FastAPI) -> None:
     """Get the next schedule before this one ends."""
     while True:
@@ -93,7 +105,10 @@ async def running(app: FastAPI):
     app.state.model = Model.from_settings()
     app.state.world = await asyncio.to_thread(World, DATA, app.state.model)
     app.state.asked = defaultdict(deque)
+    app.state.local = LocalModel(DATA / "model")
     jobs = [asyncio.create_task(watch(app)), asyncio.create_task(renew(app))]
+    if not app.state.model and app.state.local:
+        jobs.append(asyncio.create_task(wake(app)))
     yield
     for job in jobs:
         job.cancel()
@@ -101,6 +116,7 @@ async def running(app: FastAPI):
             await job
     if app.state.model:
         await app.state.model.close()
+    app.state.local.stop()
 
 
 app = FastAPI(title="Where is my bus?", lifespan=running, docs_url=None, redoc_url=None)

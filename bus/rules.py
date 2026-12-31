@@ -32,7 +32,8 @@ ALSO = {
     "scooter": "scooters", "transfers": "transfer", "seniors": "senior", "students": "student",
     "kid": "children", "kids": "children", "child": "children", "cards": "card",
     "refunds": "refund", "bathroom": "washrooms", "bathrooms": "washrooms", "toilet": "washrooms",
-    "washroom": "washrooms",
+    "washroom": "washrooms", "grandpa": "senior", "grandma": "senior", "grandparents": "senior",
+    "elderly": "senior", "teen": "youth", "teens": "youth", "teenager": "youth",
 }  # fmt: skip
 # Only for questions. "How much" wants a passage with a price in it.
 ASKED = {"much": "$", "cost": "$", "costs": "$", "price": "$", "pay": "fare", "ticket": "fare"}
@@ -184,6 +185,39 @@ def split(html: str, link: str) -> list[Passage]:
             lines.append(text)
     keep()
     return found
+
+
+def pieces(text: str) -> list[str]:
+    """A passage in the smallest parts that still make sense by themselves.
+
+    A table stays whole, and "only allowed at these times:" keeps the times that follow it.
+    """
+    found: list[str] = []
+    kind = ""
+    for line in text.split("\n"):
+        table = " | " in line
+        if found and ((table and kind == "table") or (not table and kind == "list")):
+            found[-1] += "\n" + line
+        else:
+            found.append(line)
+            kind = "table" if table else ""
+        if line.endswith(":"):
+            kind = "list"
+        elif kind == "list" and found[-1].count("\n") >= 6:
+            kind = ""
+    return found
+
+
+def plain(piece: str) -> str:
+    """A table as sentences, because small models lose track of which column is which."""
+    rows = [[c.strip() for c in row.split("|") if c.strip()] for row in piece.split("\n")]
+    if " | " not in piece or len(rows) < 2:
+        return piece
+    head, *rest = rows
+    return "\n".join(
+        f"{row[0]}: " + ", ".join(f"{h} {c}" for h, c in zip(head[1:], row[1:], strict=False))
+        for row in rest
+    )
 
 
 def terms(text: str) -> list[str]:

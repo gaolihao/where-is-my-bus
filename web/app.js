@@ -81,7 +81,7 @@ function show(answer) {
     a.href = link; a.target = "_blank"; a.rel = "noopener"
     inside.push(make("p", "", "Read more: ", a))
   }
-  if (answer.by === "model") inside.push(make("p", "checked", "Written by AI from the TTC's pages. Its numbers were checked against them."))
+  if (answer.by === "model" && answer.links.length) inside.push(make("p", "checked", "AI found this part of the page. The words are the TTC's."))
   $("answer").replaceChildren(...inside)
 }
 
@@ -90,6 +90,12 @@ async function ask(text) {
   if (!text) return
   const mine = ++asking
   $("answer").classList.add("waiting")
+  // Most answers are instant. The AI model takes a few seconds.
+  const slow = setTimeout(() => {
+    if (mine !== asking) return
+    $("answer").classList.remove("waiting")
+    $("answer").replaceChildren(make("p", "checked", "Looking for the answer…"))
+  }, 900)
   let answer
   try {
     const reply = await fetch("ask", {
@@ -100,10 +106,12 @@ async function ask(text) {
     answer = await reply.json()
     if (!reply.ok) throw new Error(typeof answer.detail === "string" ? answer.detail : "")
   } catch (error) {
+    clearTimeout(slow)
     if (mine !== asking) return
     const known = error instanceof TypeError || error instanceof SyntaxError ? "" : error.message
     answer = { text: known || "I can't reach the server right now. Please try again.", rows: [], notes: [], links: [], failed: true }
   }
+  clearTimeout(slow)
   if (mine !== asking) return
   $("answer").classList.remove("waiting")
   show(answer)

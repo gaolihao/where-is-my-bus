@@ -3,9 +3,8 @@
 1. Work out what is being asked. Plain questions are understood by simple rules in under a
    millisecond. Only the unclear ones go to the language model.
 2. Look up the facts.
-3. Write the answer. Live times are always written by this file, never by the model. The model
-   writes answers about rules, from the TTC's own pages, and `check.py` throws away any answer
-   with a number that isn't in them.
+3. Write the answer. The model never writes facts. This file writes the live times. For questions
+   about rules, the model finds the right lines on the TTC's pages, and people read those.
 """
 
 import json
@@ -14,25 +13,27 @@ import time
 from collections import OrderedDict, defaultdict
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
+from difflib import get_close_matches
 
-from .check import made_up
 from .clock import TORONTO, clock
 from .live import Arrival, City
 from .model import Model, ModelError
-from .places import Places, words
-from .rules import ASKED, Rules, terms
+from .places import SIDES, WEAK, Places, words
+from .rules import ASKED, Passage, Rules, pieces, plain, terms
 
 STATUS = (
     r"delay|late\b|on time|detour|running|problem|issue|status|closed|disrupt|alert|how is|how's"
 )
 WHEN = r"next|when|arriv|how long|how soon|coming|minutes|\bdue\b|\bwait\b|where"
 OTHERS = (
-    r"instead|alternative|another way|other (?:bus|route|option)|else can|what else|near(?:by)?\b"
+    r"instead|alternative|another way|besides|other than|apart from|other (?:bus|route|option)|"
+    r"else can|what else|nearby\b|near (?:here|there|me)\b|what's near"
 )
 RULES = (
-    r"fare|cost|price|\bpay|how much|presto|transfer\b|bike|bicycle|scooter|\bpets?\b|dog|"
-    r"stroller|refund|monthly|pass\b|senior|student|child|kids?\b|wheelchair|elevator|lost|"
-    r"smok|alcohol|\bfood|\beat|luggage|allowed|\brules?\b|credit card|debit|cash|wi-?fi"
+    r"fare|cost|price|\bpay|how much(?! longer)|presto|transfer\b|bike|bicycle|scooter|\bpets?\b|"
+    r"dog|stroller|refund|monthly|pass\b|senior|student|child|kids?\b|wheelchair|elevator|lost\b|"
+    r"left my|forgot my|washroom|bathroom|toilet|parking|smok|alcohol|\bfood|\beat|luggage|"
+    r"allowed|\brules?\b|credit card|debit|cash|wi-?fi"
 )
 CANNOT = [
     (
@@ -63,13 +64,22 @@ SHAPE = {
 }
 PLAN = """You sort questions about public transit in Toronto. Reply with JSON only.
 kind: "arrivals" for when something comes to a stop, "status" for delays or detours on a route,
-"others" for other routes near a stop, "rules" for fares, bikes, pets, passes and other policies,
-"none" for anything else.
+"others" for other routes near a stop, "rules" for fares, bikes, pets, passes, washrooms, lost
+things and other policies. A corner or station with no other question means "arrivals".
+"none" for anything that isn't about riding transit.
 routes: route numbers that were said, such as ["501"]. Never guess one.
-place: the corner or station in as few words as possible, such as "queen and spadina", or ""."""
-WRITE = """You answer questions about riding the TTC in Toronto, using only the facts below.
-Write one to three short, plain sentences. Copy numbers and prices exactly.
-If the facts don't answer the question, say only: I couldn't find that on the TTC's pages."""
+place: the corner or station that was said, in as few words as possible, or ""."""
+PICKED = {
+    "type": "object",
+    "properties": {
+        "pieces": {"type": "array", "items": {"type": "integer"}, "maxItems": 2},
+    },
+    "required": ["pieces"],
+    "additionalProperties": False,
+}
+PICK = """Below are numbered pieces of the Toronto transit website, then a question.
+Reply with JSON: the number of the piece that answers the question, or the two best ones if both
+are needed. If no piece answers it, reply {"pieces": []}."""
 
 
 @dataclass(frozen=True)
@@ -87,14 +97,13 @@ class Answer:
     title: str = ""
     rows: list[dict] = field(default_factory=list)  # the same arrivals as in `text`, for the board
     notes: list[str] = field(default_factory=list)
-    by: str = "server"  # who wrote it: "server", "model" or "page"
+    by: str = "server"  # for rules: "model" or "page", by what found the lines
     kind: str = ""
     links: list[dict] = field(default_factory=list)
     stops: list[str] = field(default_factory=list)
     vehicles: list[str] = field(default_factory=list)
     routes: list[str] = field(default_factory=list)
     place: str = ""
-    thrown_away: bool = False  # the model made a number up, so its answer wasn't used
     saved: bool = False  # an earlier answer to the same question
     ms: int = 0
 
@@ -174,6 +183,9 @@ class Assistant:
         low = text.lower()
         routes = tuple(self.places.routes_in(text))
         place, when = place_in(text), at_time(text, now)
+        if m := re.search(rf"([a-z']+) at {re.escape(place)}", low) if place else None:
+            # "501, queen at bathurst": the word before "at" can be the other street.
+            place = f"{m[1]} and {place}" if self.places.find(f"{m[1]} and {place}") else place
         there = bool(place and self.places.find(place))
         if not there and routes and re.search(STATUS, low):
             return Plan("status", routes)
@@ -202,7 +214,8 @@ class Assistant:
                 return Plan(kind, routes or (() if others else before.routes), before.place, when)
             if before.routes and re.search(STATUS, low):
                 return Plan("status", before.routes)
-        if routes and not place:
+        # "the 29?" is about how it's doing. A longer sentence could be about anything.
+        if routes and not place and len(words(text)) <= 4:
             return Plan("status", routes)
         return None
 
@@ -218,11 +231,18 @@ class Assistant:
             routes = tuple(r for r in self.places.routes_in(text) if r in map(str, said["routes"]))
         except (ModelError, ValueError, KeyError, TypeError):
             return None, True
-        if kind == "none" or (kind in ("arrivals", "others") and not self.places.find(place)):
+        if kind == "none" or (kind in ("arrivals", "others") and not self._said(place, text)):
             return None, True
         if kind == "status" and not routes:
             return None, True
         return Plan(kind, routes, place, at_time(text, now), self.places.kind_in(text)), True
+
+    def _said(self, place: str, text: str) -> bool:
+        """The model once made up a corner that nobody had mentioned."""
+        typed = words(text)
+        said = [w for w in words(place) if w not in WEAK and w not in SIDES]
+        real = all(get_close_matches(w, typed, 1, 0.75) for w in said)
+        return real and bool(self.places.find(place))
 
     # Steps 2 and 3: look it up, and say it.
 
@@ -252,7 +272,6 @@ class Assistant:
                 self.counts["sorted by the model"] += 1
         found.ms = round((time.perf_counter() - started) * 1000)
         self.counts[f"{found.kind}, written by the {found.by}"] += 1
-        self.counts["thrown away"] += found.thrown_away
         self.counts["saved"] += found.saved
         return found
 
@@ -381,48 +400,65 @@ class Assistant:
         return Answer("\n".join(lines), kind="status", vehicles=seen, routes=routes)
 
     async def about_rules(self, text: str) -> Answer:
+        """The TTC's own words that answer a question about the rules.
+
+        The model used to write these answers. It once said yes to a bike on the 5 pm subway, from
+        a page that says no, so now it only points at the lines and people read them for themselves.
+        """
         # Rules change slowly, so an earlier answer is still right. Arrival times never come here.
         key = " ".join(sorted(set(words(text))))
         if key in self._saved:
             self._saved.move_to_end(key)
-            old = self._saved[key]
-            return Answer(old.text, by=old.by, kind="rules", links=old.links, saved=True)
+            return replace(self._saved[key], saved=True)
+        nothing = Answer("I couldn't find that on the TTC's pages.", kind="rules")
         found = self.rules.search(text, 4)
         if not found:
-            return Answer("I couldn't find that on the TTC's pages.", kind="rules")
-        links = list({p.link: {"title": p.title, "link": p.link} for p in found}.values())
-        thrown_away = False
-        if self.model:
-            facts = "\n\n".join(f"{p.title}\n{p.text[:1100]}" for p in found)
-            try:
-                said = await self.model.say(WRITE, f"Facts:\n{facts}\n\nQuestion: {text}")
-            except ModelError:
-                said = ""
-            # The question's own numbers are fine to repeat.
-            thrown_away = bool(said and made_up(said, f"{facts}\n{text}"))
-            if said and not thrown_away:
-                answer = Answer(said, by="model", kind="rules", links=links)
-                self._saved[key] = answer
-                if len(self._saved) > 500:
-                    self._saved.popitem(last=False)
-                return answer
-        # Without a model, point at the page and show the part of it that matches best.
-        short = self._best_lines(found[0].text, text)
-        return Answer(
-            f"From the TTC's page “{found[0].title}”:\n{short}",
-            by="page",
-            kind="rules",
-            links=links[:1],
-            thrown_away=thrown_away,
-        )
+            return nothing
+        choices: list[tuple[Passage, str]] = []
+        for passage in found:
+            for piece in pieces(passage.text):
+                if sum(len(c[1]) for c in choices) + len(piece) < 2000:
+                    choices.append((passage, piece))
+        picked = await self._pick(text, choices) if self.model else None
+        if picked is None:
+            # Without a model, show the piece that shares the most words with the question.
+            asked = {ASKED.get(w, w) for w in terms(text)}
+            best = [c for c in choices if c[0] is found[0]] or choices
+            shown, by = [max(best, key=lambda c: len(asked & set(terms(c[1]))))], "page"
+        elif not picked:
+            shown, by = [], "model"
+        else:
+            shown, by = [choices[i] for i in picked], "model"
+            # Small models read tables badly. If somebody wants a price and the passage it chose
+            # has a table of them, that's what to show.
+            if "$" in {ASKED.get(w, w) for w in terms(text)}:
+                title = shown[0][0].title
+                tables = [c for c in choices if c[0].title == title and "$" in c[1] and "|" in c[1]]
+                shown = tables[:1] or shown
+        answer = nothing
+        if shown:
+            page = shown[0][0]
+            links = {p.link: {"title": p.title, "link": p.link} for p, _ in shown}
+            quote = "\n".join(piece for _, piece in shown)
+            text = f"From the TTC's page “{page.title}”:\n{quote}"
+            answer = Answer(text, by=by, kind="rules", links=list(links.values()))
+        if picked is not None:
+            self._saved[key] = answer
+            if len(self._saved) > 500:
+                self._saved.popitem(last=False)
+        return answer
 
-    @staticmethod
-    def _best_lines(text: str, question: str) -> str:
-        asked = {ASKED.get(w, w) for w in terms(question)}
-        lines = text.split("\n")
-        table = [line for line in lines if " | " in line]
-        if "$" in asked and any("$" in row for row in table):
-            return "\n".join(table[:5])
-        scores = [len(asked & set(terms(line))) for line in lines]
-        best = max(range(len(lines)), key=lambda i: scores[i])
-        return "\n".join(lines[best : best + 2])[:420]
+    async def _pick(self, text: str, choices: list[tuple[Passage, str]]) -> list[int] | None:
+        """Which pieces answer the question. None when the model couldn't be asked."""
+        lines, title = [], ""
+        for i, (passage, piece) in enumerate(choices, 1):
+            if passage.title != title:
+                title = passage.title
+                lines.append(f"## {title}")
+            lines.append(f"[{i}] {plain(piece)}")
+        try:
+            question = "\n".join([*lines, "", f"Question: {text}"])
+            numbers = json.loads(await self.model.say(PICK, question, PICKED, 30))["pieces"]
+            return list(dict.fromkeys(n - 1 for n in numbers if 0 < n <= len(choices)))[:2]
+        except (ModelError, ValueError, KeyError, TypeError):
+            return None
