@@ -1,0 +1,174 @@
+@font-face {
+  font-family: Jost;
+  src: url(font/jost.woff2) format("woff2");
+  font-weight: 100 900;
+  font-display: swap;
+}
+
+:root {
+  --ink: #15181a;
+  --soft: #59646a;
+  --rule: #d9dfe0;
+  --paper: #ffffff;
+  --red: #c92f25;
+  --bus: #23455c;
+  --night: #2b56c5;
+  --live: #1b7f4b;
+}
+
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body {
+  display: grid;
+  grid-template-columns: 420px 1fr;
+  font: 400 1.0625rem/1.4 Jost, "Century Gothic", Futura, sans-serif;
+  color: var(--ink);
+  background: #cddbe1;
+}
+button, input { font: inherit; color: inherit; }
+button { cursor: pointer; }
+:focus-visible { outline: 3px solid var(--night); outline-offset: 2px; }
+
+main {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--paper);
+  overflow-y: auto;
+  z-index: 1;
+}
+
+/* The sign over a subway platform: white letters on black, with the line's colour under it. */
+header {
+  background: var(--ink);
+  color: #fff;
+  padding: 1.6rem 1.5rem 1.2rem;
+  border-bottom: 8px solid var(--red);
+}
+h1 { margin: 0; font-size: 2.15rem; font-weight: 600; line-height: 1.05; letter-spacing: -0.01em; }
+header p { margin: 0.45rem 0 0; color: #c3cbce; }
+
+form { padding: 1.25rem 1.5rem 0.5rem; }
+label { display: block; margin-bottom: 0.45rem; font-weight: 500; }
+.line { display: flex; border: 2px solid var(--ink); border-radius: 8px; overflow: hidden; }
+.line:focus-within { box-shadow: 0 0 0 3px #2b56c555; }
+#text { flex: 1; min-width: 0; border: 0; padding: 0.7rem 0.8rem; background: none; outline: 0; }
+#text::placeholder { color: #6d787d; }
+.line button { border: 0; background: var(--ink); color: #fff; padding: 0 1.15rem; font-weight: 500; }
+.line button:hover { background: #32393d; }
+
+#answer { padding: 0.75rem 1.5rem 1.5rem; flex: 1; }
+#answer.waiting { opacity: 0.45; transition: opacity 0.2s 0.15s; }
+#answer h2 { font-size: 1.35rem; font-weight: 600; margin: 0.5rem 0 0.25rem; line-height: 1.2; }
+#answer p { margin: 0.5rem 0; }
+
+#tries { list-style: none; margin: 0; padding: 0; }
+#tries button {
+  width: 100%;
+  text-align: left;
+  border: 0;
+  border-bottom: 1px solid var(--rule);
+  background: none;
+  padding: 0.7rem 0;
+}
+#tries button:hover { color: var(--night); }
+
+.board { list-style: none; margin: 0; padding: 0; }
+.board li {
+  display: grid;
+  grid-template-columns: 3.4rem 1fr auto;
+  gap: 0 0.8rem;
+  align-items: center;
+  padding: 0.7rem 0;
+  border-bottom: 1px solid var(--rule);
+}
+.route {
+  background: var(--bus);
+  color: #fff;
+  font-weight: 600;
+  font-size: 1.2rem;
+  text-align: center;
+  border-radius: 6px;
+  padding: 0.25rem 0;
+}
+.route.streetcar { background: var(--red); }
+.route.night { background: var(--night); }
+.route.subway { border-radius: 50%; width: 2.5rem; height: 2.5rem; margin: auto; display: grid; place-items: center; padding: 0; }
+.route.line1 { background: #f8c300; color: var(--ink); }
+.route.line2 { background: #00843d; }
+.route.line4 { background: #9b2f8f; }
+.way { line-height: 1.2; min-width: 0; }
+.way small { display: block; color: var(--soft); font-size: 0.94rem; margin-top: 0.15rem; }
+.way .live { color: var(--live); font-weight: 500; }
+.way .live::before {
+  content: "";
+  display: inline-block;
+  width: 0.5rem;
+  height: 0.5rem;
+  margin-right: 0.35rem;
+  border-radius: 50%;
+  background: currentColor;
+}
+.due { text-align: right; line-height: 1.1; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.due b { font-size: 1.45rem; font-weight: 600; }
+.due small { display: block; color: var(--soft); font-size: 0.94rem; margin-top: 0.15rem; }
+.note { background: #fdf0d2; border-radius: 6px; padding: 0.6rem 0.8rem; }
+.checked { color: var(--soft); font-size: 0.94rem; }
+table { border-collapse: collapse; width: 100%; font-size: 0.94rem; margin: 0.5rem 0; }
+.wide { overflow-x: auto; }
+th, td { text-align: left; padding: 0.4rem 0.6rem 0.4rem 0; border-bottom: 1px solid var(--rule); vertical-align: bottom; }
+th { font-weight: 500; }
+a { color: var(--night); }
+
+footer { padding: 1rem 1.5rem 1.25rem; color: var(--soft); font-size: 0.875rem; }
+
+#map { position: relative; overflow: hidden; min-width: 0; }
+canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+#traffic { touch-action: none; cursor: grab; }
+#traffic:active { cursor: grabbing; }
+#traffic:focus-visible { outline-offset: -4px; }
+.zoom { position: absolute; right: 16px; top: 16px; display: flex; gap: 6px; }
+.zoom button {
+  min-width: 44px;
+  height: 44px;
+  padding: 0 0.8rem;
+  border: 0;
+  border-radius: 8px;
+  background: var(--ink);
+  color: #fff;
+  font-weight: 500;
+}
+.zoom button:hover { background: #32393d; }
+#key {
+  position: absolute;
+  right: 16px;
+  bottom: 12px;
+  margin: 0;
+  padding: 0.3rem 0.7rem;
+  border-radius: 8px;
+  background: #ffffffd9;
+  font-size: 0.94rem;
+}
+#key i { display: inline-block; width: 0.75rem; height: 0.75rem; border-radius: 3px; margin: 0 0.3rem 0 0.5rem; background: var(--bus); }
+#key .streetcar { background: var(--red); }
+#key .night { background: var(--night); }
+
+@media (max-width: 860px) {
+  body { grid-template-columns: 1fr; grid-template-rows: 42dvh 1fr; }
+  #map { grid-row: 1; }
+  main { grid-row: 2; }
+  header { padding: 0.8rem 1.1rem 0.7rem; border-bottom-width: 5px; }
+  h1 { font-size: 1.5rem; }
+  header p { margin-top: 0.15rem; font-size: 0.94rem; }
+  form { padding: 0.9rem 1.1rem 0.25rem; }
+  #answer { padding: 0.5rem 1.1rem 1rem; }
+  footer { padding: 0.75rem 1.1rem 1rem; }
+  .zoom { right: 10px; top: 10px; }
+  #key { right: 10px; bottom: 8px; font-size: 0.875rem; }
+}
+@media (max-width: 860px) and (orientation: landscape) {
+  body { grid-template-columns: 1fr 1fr; grid-template-rows: 1fr; }
+  #map { grid-column: 2; grid-row: 1; }
+  main { grid-row: 1; }
+}
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }

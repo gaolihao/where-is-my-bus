@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Where is my bus?</title>
+<meta name="description" content="Ask about any bus, streetcar or subway in Toronto and see it on a live map.">
+<link rel="icon" href="icon.svg">
+<link rel="preload" href="font/jost.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main>
+  <header>
+    <h1>Where is my bus?</h1>
+    <p id="count">Finding Toronto's buses…</p>
+  </header>
+  <form id="ask">
+    <label for="text">Ask about a stop, a route or the rules</label>
+    <div class="line">
+      <input id="text" name="text" maxlength="300" autocomplete="off" enterkeyhint="search"
+             placeholder="Next 510 at Spadina and Queen">
+      <button>Ask</button>
+    </div>
+  </form>
+  <section id="answer" aria-live="polite">
+    <ul id="tries">
+      <li><button type="button">When is the next streetcar at Queen and Spadina?</button></li>
+      <li><button type="button">Is the 29 delayed?</button></li>
+      <li><button type="button">What's coming at Union Station?</button></li>
+      <li><button type="button">How much is a fare for seniors?</button></li>
+    </ul>
+  </section>
+  <footer>Live data from the TTC, under the <a href="https://open.toronto.ca/open-data-licence/">Open
+    Government Licence – Toronto</a>. This isn't an official TTC page.</footer>
+</main>
+<div id="map">
+  <canvas id="ground"></canvas>
+  <canvas id="traffic" tabindex="0" role="img"
+          aria-label="Live map of Toronto's buses and streetcars. Arrow keys move it, plus and minus zoom."></canvas>
+  <div class="zoom">
+    <button type="button" id="closer" aria-label="Zoom in">+</button>
+    <button type="button" id="farther" aria-label="Zoom out">−</button>
+    <button type="button" id="whole">Whole city</button>
+  </div>
+  <p id="key"><i class="bus"></i>Bus <i class="streetcar"></i>Streetcar <i class="night"></i>Night route</p>
+</div>
+<script type="module" src="app.js"></script>
+</body>
+</html>
