@@ -4,7 +4,7 @@ There are two ways. The first is meant to cost nothing. The second is a normal s
 
 # The free way
 
-There is no server to pay for. CloudFront and S3 hand out the page and the map, and Lambda runs the app only while somebody is asking. It works without the language model, like the server below.
+There is no server to pay for. Lambda runs the app only while somebody is asking, and gives it a public address with HTTPS. S3 keeps the schedule. It works without the language model, like the server below.
 
 **This has been tested in Amazon's own Lambda image on one computer, but not on AWS yet.** Nobody has checked whether the TTC's live feeds accept requests from AWS's addresses.
 
@@ -12,26 +12,28 @@ There is no server to pay for. CloudFront and S3 hand out the page and the map, 
 
 | Part | What's free | What this uses |
 |---|---|---|
-| CloudFront and its firewall | 1 million requests and 100 GB a month on the **$0 plan**, which never charges for going over | About 450 requests for each hour a page is open |
-| Lambda | 400,000 GB-seconds and 1 million requests a month, every month | About 180,000 GB-seconds if somebody watches the map day and night |
-| S3 | 5 GB comes with the $0 plan | Less than 0.4 GB |
+| Lambda and its public address | 400,000 GB-seconds and 1 million requests a month, every month | About 180,000 GB-seconds if one person watches the map day and night |
+| S3 | Nothing on the Paid plan | About 0.1 GB, which is less than one cent a month |
+| Data sent to visitors | 100 GB a month | About 0.5 MB for a first visit |
 | Daily jobs, logs and the cost warning | Well inside what's always free | |
 
-The expected bill is **$0.00**. While it's being set up, a few minutes of the firewall can come before the $0 plan starts, which is less than one cent.
+| Account | What you pay |
+|---|---|
+| **Free plan** | **Nothing.** AWS takes any cost out of the credit and can't charge you unless you upgrade. The account closes after 6 months, or when the credit runs out. It's only for people who have never had an AWS account. |
+| **Paid plan** | **Less than one cent a month**, and more only if something goes past what's free. |
 
-AWS has no switch that says "never charge me", so these take its place:
+AWS has no switch that says "never charge me" on the Paid plan, so these take its place:
 
-- **Nothing is billed by the hour.** There's no server, database or fixed address.
+- **Nothing big is billed by the hour.** There's no server, database or fixed address.
 - **It turns itself off.** Every 15 minutes, `bus/guard.py` looks at what was used this month. At half of what's free, the app stops until the next month. If it can't see the numbers, it stops too.
-- **If the $0 plan can't be turned on, AWS undoes the whole setup**, so it never runs at normal prices.
-- **Few copies at once**, and each visitor can only make 300 requests in 5 minutes.
+- **About ten copies at once at most**, and each copy answers 20 questions a minute from one visitor.
 - **An email at one cent.** It arrives some hours late, because AWS counts costs a few times a day.
+
+There is no firewall in front of it. Somebody who sends a flood of requests can't make it cost much, but can use up the month's share, and then the app is off until the next month.
 
 ## 1. Get an account ready
 
-Sign in at [aws.amazon.com](https://aws.amazon.com/). If you've had an account before, open **Billing and Cost Management** first and check that nothing old is still running.
-
-The account has to be on the **Paid** plan. That name only means AWS may charge the card for things that cost money. AWS doesn't allow CloudFront's $0 plan on accounts that use the Free plan.
+Sign in at [aws.amazon.com](https://aws.amazon.com/) and turn on two-step sign-in. If you've had an account before, open **Billing and Cost Management** first and check that nothing old is still running. On the Free plan, don't select **Upgrade plan**.
 
 ## 2. Turn it on
 
@@ -43,7 +45,7 @@ cd where-is-my-bus
 python3 deploy/aws/run.py up
 ```
 
-It asks for an email address for cost warnings, and prints the web address about 15 minutes later.
+It asks for an email address for cost warnings, and prints the web address when it's ready.
 
 ## 3. Look after it
 
@@ -53,9 +55,7 @@ It asks for an email address for cost warnings, and prints the web address about
 | Update to the newest version | `git pull && python3 deploy/aws/run.py up` |
 | **Delete all of it** | `python3 deploy/aws/run.py down` |
 
-If `down` says some of it is still there, run it again a few minutes later. AWS sometimes takes a while to let go of the $0 plan.
-
-It looks for the TTC's next schedule once a day. The first visitor after a quiet time waits about 10 to 15 seconds, and after that answers take about a tenth of a second.
+It looks for the TTC's next schedule once a day. After a quiet time the page opens in a few seconds, and the first vehicles or answer take about 10 to 15 seconds. After that answers take about a tenth of a second.
 
 # The server
 

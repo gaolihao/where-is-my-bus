@@ -196,10 +196,8 @@ def drawing(request: Request) -> Response:
 
 
 @app.get("/vehicles.json")
-def vehicles(request: Request, response: Response) -> dict:
+def vehicles(request: Request) -> dict:
     city: City = request.app.state.world.city
-    # A shared cache can give everybody the same copy for a moment. Browsers don't keep it.
-    response.headers["Cache-Control"] = "max-age=0, s-maxage=10"
     return {
         "at": city.at,
         "fresh": city.fresh(time.time()),

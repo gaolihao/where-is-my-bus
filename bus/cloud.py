@@ -1,15 +1,16 @@
 """The same app on AWS Lambda, which costs nothing when nobody is using it.
 
 Nothing runs between two requests there, so there is no background work. The live feeds are read
-when somebody asks, and the schedule is fetched from S3 when a new copy of the app starts.
+when somebody asks, and the schedule is fetched from S3 the first time a copy of the app needs it.
+The page itself doesn't wait for either.
 
 `web` answers the requests and `renew` gets the next schedule. `guard.py` watches the cost.
 """
 
 import asyncio
+import base64
 import gzip
 import logging
-import math
 import os
 import shutil
 import time
@@ -27,9 +28,17 @@ from .clock import TORONTO
 
 BUCKET = os.environ.get("BUCKET", "")
 HERE = Path("/tmp/data")  # the only place Lambda can write, and it holds 512 MB
-SCHEDULES, RULES, MAP = "data/schedules/", "data/rules.json", "site/map.json"
+SCHEDULES, MAPS, RULES = "data/schedules/", "data/maps/", "data/rules.json"
 EVERY = 15  # seconds between looks at the live feeds
 RECHECK = 600  # seconds between looks for a newer schedule, when this one has ended
+
+ASKS = ("/ask", "/vehicles.json")  # the only addresses that need the schedule
+SAFE = {
+    "strict-transport-security": "max-age=31536000",
+    "x-content-type-options": "nosniff",
+    "x-frame-options": "SAMEORIGIN",
+    "referrer-policy": "strict-origin-when-cross-origin",
+}
 
 log = logging.getLogger("bus")
 log.setLevel(logging.WARNING)
@@ -57,6 +66,10 @@ def best(schedules: list[tuple[str, str]], now: float) -> tuple[str, str] | None
 
 def key(first: str, last: str) -> str:
     return f"{SCHEDULES}{first}-{last}.db.gz"
+
+
+def drawn(first: str, last: str) -> str:
+    return f"{MAPS}{first}-{last}.json.gz"
 
 
 def prepare(now: float) -> None:
@@ -110,13 +123,40 @@ async def look(now: float) -> None:
         log.warning("no live news: %s", type(error).__name__)
 
 
+def drawing(now: float) -> dict:
+    """The map, already packed, straight from S3. Drawing it again would take seconds."""
+    chosen = best(stored(), now)
+    if not chosen:
+        raise RuntimeError("There's no schedule in S3 yet.")
+    packed = s3.get_object(Bucket=BUCKET, Key=drawn(*chosen))["Body"].read()
+    return {
+        "statusCode": 200,
+        "headers": {
+            "content-type": "application/json",
+            "content-encoding": "gzip",
+            "cache-control": "max-age=600",
+        },
+        "body": base64.b64encode(packed).decode(),
+        "isBase64Encoded": True,
+    }
+
+
 def web(event: dict, context: object) -> dict:
-    # Every request seems to come from CloudFront, so the firewall counts each visitor's instead.
-    server.QUESTIONS = math.inf
-    now = time.time()
-    prepare(now)
-    loop.run_until_complete(look(now))
-    return answer(event, context)
+    now, path = time.time(), event["rawPath"]
+    if path == "/map.json":
+        reply = drawing(now)
+    elif path in ASKS:
+        prepare(now)
+        loop.run_until_complete(look(now))
+        reply = answer(event, context)
+        reply["headers"]["cache-control"] = "no-store"
+    elif path in ("/healthz", "/openapi.json") or path.startswith("/stops/"):
+        reply = {"statusCode": 404, "headers": {}, "body": ""}  # the page doesn't use these
+    else:
+        reply = answer(event, context)
+        reply["headers"]["cache-control"] = "max-age=300"
+    reply["headers"].update(SAFE)
+    return reply
 
 
 async def _renew(now: float) -> None:
@@ -134,20 +174,15 @@ async def _renew(now: float) -> None:
                 packed = HERE / "schedule.db.gz"
                 with (HERE / "schedule.db").open("rb") as plain, gzip.open(packed, "wb", 5) as out:
                     shutil.copyfileobj(plain, out, 1 << 20)
+                # The map goes first, so a schedule in S3 always has one.
+                s3.put_object(Bucket=BUCKET, Key=drawn(*dates), Body=gzip.compress(drawing))
                 s3.upload_file(str(packed), BUCKET, key(*dates))
-                s3.put_object(
-                    Bucket=BUCKET,
-                    Key=MAP,
-                    Body=gzip.compress(drawing),
-                    ContentType="application/json",
-                    ContentEncoding="gzip",
-                    CacheControl="max-age=600",
-                )
                 have.append(dates)
         old = f"{datetime.fromtimestamp(now, TORONTO).date() - timedelta(days=3):%Y%m%d}"
         for dates in have:
             if dates[1] < old and dates != max(have):
                 s3.delete_object(Bucket=BUCKET, Key=key(*dates))
+                s3.delete_object(Bucket=BUCKET, Key=drawn(*dates))
         # The rules hardly ever change, and the TTC's site doesn't like being read often.
         if not s3.list_objects_v2(Bucket=BUCKET, Prefix=RULES).get("KeyCount"):
             await update.rules(client, folder=HERE)

@@ -23,17 +23,8 @@ from botocore.exceptions import ClientError
 
 ROOT = Path(__file__).resolve().parents[2]
 NAME = "where-is-my-bus"
-REGION = "us-east-1"  # CloudFront's firewall and its $0 plan can only be set up from here
+REGION = "us-east-1"
 NEEDS = ["fastapi", "gtfs-realtime-bindings", "httpx", "mangum", "tzdata"]
-KINDS = {
-    ".html": "text/html; charset=utf-8",
-    ".js": "text/javascript; charset=utf-8",
-    ".css": "text/css; charset=utf-8",
-    ".json": "application/json",
-    ".svg": "image/svg+xml",
-    ".woff2": "font/woff2",
-    ".txt": "text/plain; charset=utf-8",
-}
 
 
 def client(service: str):
@@ -78,7 +69,7 @@ def copies() -> int:
     """How many copies of the app may run at once. Small accounts can't set this, but they're
     already held to about ten."""
     limits = client("lambda").get_account_settings()["AccountLimit"]
-    return 2 if limits["UnreservedConcurrentExecutions"] >= 102 else 0
+    return 10 if limits["UnreservedConcurrentExecutions"] >= 110 else 0
 
 
 def up(email: str) -> None:
@@ -92,7 +83,7 @@ def up(email: str) -> None:
         code = package(Path(folder))
     print(f"    {len(code) / 1e6:.0f} MB")
 
-    print("2/4 Setting up AWS. This takes about 10 minutes")
+    print("2/4 Setting up AWS. This takes a few minutes")
     asked = {
         "StackName": NAME,
         "TemplateBody": (Path(__file__).parent / "template.yaml").read_text(encoding="utf-8"),
@@ -123,15 +114,6 @@ def up(email: str) -> None:
     for part in ("web", "renew", "guard"):
         functions.update_function_code(FunctionName=f"{NAME}-{part}", ZipFile=code)
         functions.get_waiter("function_updated_v2").wait(FunctionName=f"{NAME}-{part}")
-    files = client("s3")
-    for file in sorted(f for f in (ROOT / "web").rglob("*") if f.is_file()):
-        files.put_object(
-            Bucket=made["Bucket"],
-            Key=f"site/{file.relative_to(ROOT / 'web').as_posix()}",
-            Body=file.read_bytes(),
-            ContentType=KINDS.get(file.suffix, "application/octet-stream"),
-            CacheControl="max-age=300",
-        )
     run("guard")
 
     print("4/4 Getting the TTC's schedule. This takes a few minutes")
@@ -177,7 +159,7 @@ def down() -> None:
     ]
     for bucket in filter(None, buckets):
         boto3.resource("s3", region_name=REGION).Bucket(bucket).objects.all().delete()
-    print("Deleting everything. This takes about 10 minutes")
+    print("Deleting everything. This takes a few minutes")
     formation.delete_stack(StackName=NAME)
     try:
         formation.get_waiter("stack_delete_complete").wait(StackName=NAME)

@@ -43,7 +43,7 @@ class Files:
         self.kept[Key] = Body
 
     def delete_object(self, Bucket, Key):
-        del self.kept[Key]
+        self.kept.pop(Key, None)  # S3 doesn't mind either
 
     def upload_file(self, path, bucket, key):
         self.kept[key] = Path(path).read_bytes()
@@ -64,9 +64,9 @@ def files(monkeypatch, tmp_path, source, schedule):
     files = Files()
     first, last = schedule.first_day, schedule.last_day
     files.kept[cloud.key(first, last)] = gzip.compress(source.read_bytes())
+    files.kept[cloud.drawn(first, last)] = gzip.compress(b'{"stops": []}')
     monkeypatch.setattr(cloud, "s3", files)
     monkeypatch.setattr(cloud, "HERE", tmp_path / "here")
-    monkeypatch.setattr(server, "QUESTIONS", server.QUESTIONS)  # put back afterwards
     monkeypatch.setattr(cloud, "_checked", {"schedule": 0.0, "live": 0.0, "alerts": 0.0})
     monkeypatch.setattr(cloud.state, "world", None, raising=False)
     monkeypatch.setattr(cloud.state, "asked", defaultdict(deque), raising=False)
@@ -95,8 +95,8 @@ def looks(monkeypatch):
     return looks
 
 
-def call(path, body=None):
-    http = {"method": "POST" if body else "GET", "path": path, "sourceIp": "1.2.3.4"}
+def send(path, body=None, who="1.2.3.4"):
+    http = {"method": "POST" if body else "GET", "path": path, "sourceIp": who}
     event = {
         "version": "2.0",
         "rawPath": path,
@@ -107,17 +107,46 @@ def call(path, body=None):
     }
     if body:
         event["body"] = base64.b64encode(json.dumps(body).encode()).decode()
-    reply = cloud.web(event, None)
+    return cloud.web(event, None)
+
+
+def call(path, body=None):
+    reply = send(path, body)
     return reply["statusCode"], json.loads(reply["body"]), reply["headers"]
 
 
 def test_it_answers_and_looks_only_once(files, looks):
     code, found, headers = call("/vehicles.json")
     assert code == 200 and found["fresh"]
-    assert "s-maxage=10" in headers["cache-control"]
+    assert headers["cache-control"] == "no-store"
     code, found, _ = call("/ask", {"text": "next 501 at queen and spadina"})
     assert code == 200 and found["rows"][0]["route"] == "501"
     assert len(looks) == 1
+
+
+def test_the_page_and_the_map_do_not_wait_for_the_schedule(files, looks):
+    page = send("/")
+    assert page["statusCode"] == 200 and "Where is my bus?" in page["body"]
+    assert page["headers"]["cache-control"] == "max-age=300"
+    assert page["headers"]["x-content-type-options"] == "nosniff"
+    font = send("/font/jost.woff2")
+    assert font["isBase64Encoded"] and base64.b64decode(font["body"])[:4] == b"wOF2"
+    drawing = send("/map.json")
+    assert drawing["headers"]["content-encoding"] == "gzip"
+    assert json.loads(gzip.decompress(base64.b64decode(drawing["body"]))) == {"stops": []}
+    assert cloud.state.world is None and not looks
+
+
+def test_only_what_the_page_uses_is_public(files, looks):
+    for path in ("/healthz", "/stops/1", "/data/rules.json", "/../bus/cloud.py", "/openapi.json"):
+        assert send(path)["statusCode"] == 404, path
+
+
+def test_each_visitor_has_a_limit(files, looks):
+    question = {"text": "next 501 at queen and spadina"}
+    codes = [send("/ask", question)["statusCode"] for _ in range(server.QUESTIONS + 1)]
+    assert codes == [200] * server.QUESTIONS + [429]
+    assert send("/ask", question, who="5.6.7.8")["statusCode"] == 200
 
 
 def test_it_still_answers_without_live_news(files, monkeypatch):
@@ -175,9 +204,11 @@ def test_renewing(files, source, schedule, monkeypatch):
     assert not downloads  # tomorrow is covered already
     files.kept.clear()
     files.kept[cloud.key("20260101", "20260201")] = b"old"
+    files.kept[cloud.drawn("20260101", "20260201")] = b"old"
     assert cloud.renew({}, None) == {"schedules": [have]}
-    assert len(json.loads(gzip.decompress(files.kept[cloud.MAP]))["stops"]) == 6
+    assert len(json.loads(gzip.decompress(files.kept[cloud.drawn(*have)]))["stops"]) == 6
     assert cloud.RULES in files.kept
+    assert not [k for k in files.kept if "20260101" in k]
     assert not cloud.HERE.exists()
     cloud.prepare(NOON)
     assert isinstance(cloud.state.world.city, City)
@@ -238,3 +269,12 @@ def test_the_guard_knows_how_big_each_function_is():
     sizes = [int(line.split()[1]) for line in text.splitlines() if "MemorySize:" in line]
     said = next(line for line in text.splitlines() if "FUNCTIONS:" in line)
     assert [int(part.split("=")[1]) for part in said.split("!Sub ")[1].split(",")] == sizes
+
+
+def test_the_setup_has_nothing_that_costs_by_the_hour():
+    text = (server.ROOT / "deploy/aws/template.yaml").read_text("utf-8")
+    kinds = {line.split()[1] for line in text.splitlines() if line.startswith("    Type: AWS::")}
+    services = {kind.split("::")[1] for kind in kinds}
+    assert services == {"S3", "Lambda", "Logs", "IAM", "Events", "Budgets"}
+    assert "RestrictPublicBuckets: true" in text
+    assert "s3:" not in text[text.index("WebAddress:") : text.index("Renew:")]
