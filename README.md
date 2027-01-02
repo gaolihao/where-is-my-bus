@@ -100,7 +100,7 @@ python -m venv .venv
 .venv\Scripts\python -m bus.app
 ```
 
-Then open http://localhost:8300. The update downloads about 120 MB and builds a 500 MB file. After
+Then open http://localhost:8300. The update downloads up to 120 MB and builds a file of 200 to 330 MB. After
 that, the server gets each new schedule by itself, and double-clicking `start.py` starts it again.
 
 To run it in Docker, use `docker compose up --build`. To put it online, follow [DEPLOY.md](DEPLOY.md).
@@ -133,6 +133,7 @@ Or set `BUS_MODEL_URL` and `BUS_MODEL` to any service with the common "chat comp
 | `web/` | The page |
 | `start.py` | Starts it and opens the page |
 | `Dockerfile`, `compose.yaml`, `deploy/` | Run it on a server |
+| `bus/cloud.py`, `bus/guard.py`, `deploy/aws/` | Run it on AWS Lambda without paying, and stop before it costs anything |
 
 ## What it can't do
 

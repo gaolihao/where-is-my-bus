@@ -24,6 +24,7 @@ jobs:
       - run: playwright install --with-deps chromium
       - run: ruff check .
       - run: ruff format --check .
+      - run: cfn-lint -r us-east-1 -- deploy/aws/template.yaml
       - run: pytest
       - run: for file in web/*.js; do node --check "$file"; done
 

@@ -33,14 +33,14 @@ CREATE TABLE trips (
 CREATE TABLE shapes (id TEXT, seq INTEGER, lat REAL, lon REAL);
 CREATE TABLE days (service TEXT, first TEXT, last TEXT, week TEXT);
 CREATE TABLE changes (service TEXT, day TEXT, runs INTEGER);
-CREATE TABLE calls (stop TEXT, at INTEGER, trip INTEGER, seq INTEGER);
+CREATE TABLE calls (
+    trip INTEGER, seq INTEGER, stop TEXT, at INTEGER, PRIMARY KEY (trip, seq)) WITHOUT ROWID;
 """
 
-# The rows arrive in trip order. Sorting them once at the end is many times faster than putting each
-# one in its place as it arrives.
+# The rows arrive in trip order, which is how the table keeps them. Sorting them by stop once at the
+# end is many times faster than putting each one in its place as it arrives.
 FINISH = """
 CREATE INDEX calls_by_stop ON calls (stop, at, trip, seq);
-CREATE INDEX calls_by_trip ON calls (trip, seq, stop, at);
 UPDATE trips SET last = (SELECT max(seq) FROM calls WHERE trip = trips.n);
 CREATE TABLE serves AS
     SELECT DISTINCT calls.stop, trips.route FROM calls JOIN trips ON trips.n = calls.trip;
@@ -101,7 +101,7 @@ def _calls(archive: zipfile.ZipFile, numbers: dict[str, int]) -> Iterator[tuple]
         )
         for row in rows:
             if row[at] and row[trip] in numbers:
-                yield row[stop], seconds(row[at]), numbers[row[trip]], int(row[seq])
+                yield numbers[row[trip]], int(row[seq]), row[stop], seconds(row[at])
 
 
 def load(zipped: Path, target: Path) -> None:

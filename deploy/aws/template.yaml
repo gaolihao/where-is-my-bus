@@ -1,0 +1,413 @@
+# Everything Where Is My Bus needs on AWS. Nothing in here is billed by the hour.
+#
+#   browser > CloudFront, on its $0 plan > S3      the page and the map
+#                                        > Lambda  questions and live vehicles
+#
+# deploy/aws/run.py puts this online and takes it down again.
+AWSTemplateFormatVersion: "2010-09-09"
+Description: Where Is My Bus, kept inside what AWS gives away for free
+
+Parameters:
+  Email:
+    Type: String
+    Description: Where AWS writes if anything ever costs money
+    NoEcho: true
+  Copies:
+    Type: Number
+    Default: 0
+    Description: How many copies of the app can run at once. 0 leaves it to the account's own limit
+
+Conditions:
+  HasLimit: !Not [!Equals [!Ref Copies, 0]]
+
+Resources:
+  # Storage: the page under site/, which visitors can read, and the schedule under data/.
+  Files:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      LifecycleConfiguration:
+        Rules:
+          - Id: unfinished-uploads
+            Status: Enabled
+            AbortIncompleteMultipartUpload:
+              DaysAfterInitiation: 1
+
+  FilesPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref Files
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: cloudfront.amazonaws.com
+            Action: s3:GetObject
+            Resource: !Sub ${Files.Arn}/site/*
+            Condition:
+              StringEquals:
+                AWS:SourceArn: !Sub arn:${AWS::Partition}:cloudfront::${AWS::AccountId}:distribution/${Site}
+
+  # The app. run.py replaces the code right after this is made.
+  Web:
+    Type: AWS::Lambda::Function
+    DependsOn: WebLog
+    Properties:
+      FunctionName: !Sub ${AWS::StackName}-web
+      Runtime: python3.13
+      Handler: bus.cloud.web
+      MemorySize: 1769 # exactly one processor, and a slower one costs the same
+      Timeout: 30
+      Role: !GetAtt WebRole.Arn
+      ReservedConcurrentExecutions: !If [HasLimit, !Ref Copies, !Ref AWS::NoValue]
+      Environment:
+        Variables:
+          BUCKET: !Ref Files
+      Code:
+        ZipFile: "# replaced by run.py"
+
+  WebLog:
+    Type: AWS::Logs::LogGroup
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      LogGroupName: !Sub /aws/lambda/${AWS::StackName}-web
+      RetentionInDays: 7
+
+  WebRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: read-the-schedule
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: s3:GetObject
+                Resource: !Sub ${Files.Arn}/data/*
+              - Effect: Allow
+                Action: s3:ListBucket
+                Resource: !GetAtt Files.Arn
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !GetAtt WebLog.Arn
+
+  # Only CloudFront can use this address, so nobody can go around the firewall.
+  WebAddress:
+    Type: AWS::Lambda::Url
+    Properties:
+      TargetFunctionArn: !GetAtt Web.Arn
+      AuthType: AWS_IAM
+
+  LetCloudFrontUseTheAddress:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !GetAtt Web.Arn
+      Action: lambda:InvokeFunctionUrl
+      Principal: cloudfront.amazonaws.com
+      SourceArn: !Sub arn:${AWS::Partition}:cloudfront::${AWS::AccountId}:distribution/${Site}
+      FunctionUrlAuthType: AWS_IAM
+
+  LetCloudFrontRunTheApp:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !GetAtt Web.Arn
+      Action: lambda:InvokeFunction
+      Principal: cloudfront.amazonaws.com
+      SourceArn: !Sub arn:${AWS::Partition}:cloudfront::${AWS::AccountId}:distribution/${Site}
+
+  # Once a day: is there a new schedule?
+  Renew:
+    Type: AWS::Lambda::Function
+    DependsOn: RenewLog
+    Properties:
+      FunctionName: !Sub ${AWS::StackName}-renew
+      Runtime: python3.13
+      Handler: bus.cloud.renew
+      MemorySize: 1769
+      EphemeralStorage:
+        Size: 2048 # a big schedule needs about 700 MB while it is arranged
+      Timeout: 600
+      Role: !GetAtt RenewRole.Arn
+      Environment:
+        Variables:
+          BUCKET: !Ref Files
+      Code:
+        ZipFile: "# replaced by run.py"
+
+  RenewLog:
+    Type: AWS::Logs::LogGroup
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      LogGroupName: !Sub /aws/lambda/${AWS::StackName}-renew
+      RetentionInDays: 7
+
+  RenewRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: write-the-schedule
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: [s3:GetObject, s3:PutObject, s3:DeleteObject]
+                Resource:
+                  - !Sub ${Files.Arn}/data/*
+                  - !Sub ${Files.Arn}/site/map.json
+              - Effect: Allow
+                Action: s3:ListBucket
+                Resource: !GetAtt Files.Arn
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !GetAtt RenewLog.Arn
+
+  EveryDay:
+    Type: AWS::Events::Rule
+    Properties:
+      ScheduleExpression: cron(20 8 * * ? *)
+      Targets:
+        - Id: renew
+          Arn: !GetAtt Renew.Arn
+          RetryPolicy:
+            MaximumRetryAttempts: 1
+
+  LetEveryDayRun:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !GetAtt Renew.Arn
+      Action: lambda:InvokeFunction
+      Principal: events.amazonaws.com
+      SourceArn: !GetAtt EveryDay.Arn
+
+  # Every 15 minutes: is the app still well inside what's free? If not, it's turned off.
+  Guard:
+    Type: AWS::Lambda::Function
+    DependsOn: GuardLog
+    Properties:
+      FunctionName: !Sub ${AWS::StackName}-guard
+      Runtime: python3.13
+      Handler: bus.guard.handler
+      MemorySize: 128
+      Timeout: 60
+      Role: !GetAtt GuardRole.Arn
+      Environment:
+        Variables:
+          WEB: !Ref Web
+          COPIES: !Ref Copies
+          FUNCTIONS: !Sub ${Web}=1769,${Renew}=1769,${AWS::StackName}-guard=128
+      Code:
+        ZipFile: "# replaced by run.py"
+
+  GuardLog:
+    Type: AWS::Logs::LogGroup
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      LogGroupName: !Sub /aws/lambda/${AWS::StackName}-guard
+      RetentionInDays: 7
+
+  GuardRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: watch-and-turn-off
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: cloudwatch:GetMetricStatistics
+                Resource: "*"
+              - Effect: Allow
+                Action:
+                  - lambda:GetFunctionConcurrency
+                  - lambda:PutFunctionConcurrency
+                  - lambda:DeleteFunctionConcurrency
+                Resource: !GetAtt Web.Arn
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !GetAtt GuardLog.Arn
+
+  EveryQuarterHour:
+    Type: AWS::Events::Rule
+    Properties:
+      ScheduleExpression: rate(15 minutes)
+      Targets:
+        - Id: guard
+          Arn: !GetAtt Guard.Arn
+
+  LetEveryQuarterHourRun:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !GetAtt Guard.Arn
+      Action: lambda:InvokeFunction
+      Principal: events.amazonaws.com
+      SourceArn: !GetAtt EveryQuarterHour.Arn
+
+  # The public address.
+  SignForFiles:
+    Type: AWS::CloudFront::OriginAccessControl
+    Properties:
+      OriginAccessControlConfig:
+        Name: !Sub ${AWS::StackName}-files
+        OriginAccessControlOriginType: s3
+        SigningBehavior: always
+        SigningProtocol: sigv4
+
+  SignForWeb:
+    Type: AWS::CloudFront::OriginAccessControl
+    Properties:
+      OriginAccessControlConfig:
+        Name: !Sub ${AWS::StackName}-web
+        OriginAccessControlOriginType: lambda
+        SigningBehavior: always
+        SigningProtocol: sigv4
+
+  Site:
+    Type: AWS::CloudFront::Distribution
+    Properties:
+      DistributionConfig:
+        Enabled: true
+        Comment: !Ref AWS::StackName
+        DefaultRootObject: index.html
+        HttpVersion: http2and3
+        IPV6Enabled: true
+        WebACLId: !GetAtt Firewall.Arn
+        ViewerCertificate:
+          CloudFrontDefaultCertificate: true
+        Origins:
+          - Id: files
+            DomainName: !GetAtt Files.RegionalDomainName
+            OriginPath: /site
+            OriginAccessControlId: !GetAtt SignForFiles.Id
+            S3OriginConfig:
+              OriginAccessIdentity: ""
+          - Id: web
+            DomainName: !Select [2, !Split ["/", !GetAtt WebAddress.FunctionUrl]]
+            OriginAccessControlId: !GetAtt SignForWeb.Id
+            CustomOriginConfig:
+              OriginProtocolPolicy: https-only
+              OriginSSLProtocols: [TLSv1.2]
+        # The long ids are AWS's own ready-made rules. The $0 plan doesn't allow custom ones.
+        DefaultCacheBehavior:
+          TargetOriginId: files
+          ViewerProtocolPolicy: redirect-to-https
+          Compress: true
+          CachePolicyId: 658327ea-f89d-4fab-a63d-7e88639e58f6 # CachingOptimized
+          ResponseHeadersPolicyId: 67f7725c-6f97-4210-82d7-5512b31e9d03 # SecurityHeadersPolicy
+        CacheBehaviors:
+          - PathPattern: /vehicles.json # everybody shares one copy for 10 seconds
+            TargetOriginId: web
+            ViewerProtocolPolicy: redirect-to-https
+            Compress: true
+            CachePolicyId: 658327ea-f89d-4fab-a63d-7e88639e58f6 # CachingOptimized
+            ResponseHeadersPolicyId: 67f7725c-6f97-4210-82d7-5512b31e9d03 # SecurityHeadersPolicy
+          - PathPattern: /ask
+            TargetOriginId: web
+            ViewerProtocolPolicy: https-only
+            AllowedMethods: [GET, HEAD, OPTIONS, PUT, PATCH, POST, DELETE]
+            CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad # CachingDisabled
+            OriginRequestPolicyId: b689b0a8-53d0-40ab-baf2-68738e2966ac # AllViewerExceptHostHeader
+            ResponseHeadersPolicyId: 67f7725c-6f97-4210-82d7-5512b31e9d03 # SecurityHeadersPolicy
+
+  Firewall:
+    Type: AWS::WAFv2::WebACL
+    Properties:
+      Scope: CLOUDFRONT
+      DefaultAction:
+        Allow: {}
+      VisibilityConfig:
+        CloudWatchMetricsEnabled: false
+        SampledRequestsEnabled: false
+        MetricName: firewall
+      Rules:
+        - Name: one-visitor-at-a-time
+          Priority: 0
+          Action:
+            Block: {}
+          Statement:
+            RateBasedStatement: # a page left open makes about 40 requests in 5 minutes
+              AggregateKeyType: IP
+              Limit: 300
+              EvaluationWindowSec: 300
+          VisibilityConfig:
+            CloudWatchMetricsEnabled: false
+            SampledRequestsEnabled: false
+            MetricName: one-visitor-at-a-time
+
+  # Puts CloudFront and the firewall on the plan that costs $0 and can't charge for going over.
+  # If AWS refuses, the whole setup is undone, so it never runs at the normal prices.
+  FreePlan:
+    Type: AWS::PricingPlanManager::Subscription
+    Properties:
+      PlanFamily: CloudFront
+      PlanTier: FREE
+      ResourceArns:
+        - !Sub arn:${AWS::Partition}:cloudfront::${AWS::AccountId}:distribution/${Site}
+        - !GetAtt Firewall.Arn
+
+  # An email as soon as the whole account has cost one cent this month.
+  Alarm:
+    Type: AWS::Budgets::Budget
+    Properties:
+      Budget:
+        BudgetName: !Sub ${AWS::StackName}-one-cent
+        BudgetType: COST
+        TimeUnit: MONTHLY
+        BudgetLimit:
+          Amount: 1
+          Unit: USD
+      NotificationsWithSubscribers:
+        - Notification:
+            NotificationType: ACTUAL
+            ComparisonOperator: GREATER_THAN
+            Threshold: 1
+            ThresholdType: PERCENTAGE
+          Subscribers:
+            - SubscriptionType: EMAIL
+              Address: !Ref Email
+        - Notification:
+            NotificationType: ACTUAL
+            ComparisonOperator: GREATER_THAN
+            Threshold: 100
+            ThresholdType: PERCENTAGE
+          Subscribers:
+            - SubscriptionType: EMAIL
+              Address: !Ref Email
+
+Outputs:
+  Address:
+    Value: !Sub https://${Site.DomainName}
+  Bucket:
+    Value: !Ref Files
+  Distribution:
+    Value: !Ref Site

@@ -108,6 +108,13 @@ function show(answer) {
   $("answer").replaceChildren(...inside)
 }
 
+// Amazon only lets a question through with a fingerprint of it. Everywhere else this is ignored.
+async function fingerprint(body) {
+  if (!globalThis.crypto?.subtle) return {}
+  const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(body))
+  return { "x-amz-content-sha256": [...new Uint8Array(hash)].map(b => b.toString(16).padStart(2, "0")).join("") }
+}
+
 async function ask(text) {
   text = text.trim()
   if (!text) return
@@ -121,10 +128,11 @@ async function ask(text) {
   }, 900)
   let answer
   try {
+    const body = JSON.stringify({ text, before })
     const reply = await fetch("ask", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ text, before }),
+      headers: { "Content-Type": "application/json", ...await fingerprint(body) },
+      body,
     })
     answer = await reply.json()
     if (!reply.ok) throw new Error(typeof answer.detail === "string" ? answer.detail : "")

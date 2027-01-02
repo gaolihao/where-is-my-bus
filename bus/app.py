@@ -8,7 +8,8 @@ import time
 from collections import defaultdict, deque
 from contextlib import asynccontextmanager, suppress
 from dataclasses import asdict
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
+from functools import cached_property
 from pathlib import Path
 
 import httpx
@@ -20,7 +21,7 @@ from pydantic import BaseModel, Field
 
 from . import feed, update
 from .assistant import Assistant, Plan
-from .clock import TORONTO
+from .clock import TORONTO, day_start
 from .drawing import lines
 from .live import City
 from .local import LocalModel
@@ -46,8 +47,17 @@ class World:
         self.city = City(self.schedule)
         self.places = Places(self.schedule)
         self.helper = Assistant(self.city, self.places, Rules.open(data / "rules.json"), model)
+
+    @cached_property
+    def drawing(self) -> bytes:
         stops = [[s.id, s.name, s.lat, s.lon] for s in self.places.stops]
-        self.drawing = json.dumps({"lines": lines(self.schedule), "stops": stops}).encode()
+        return json.dumps({"lines": lines(self.schedule), "stops": stops}).encode()
+
+
+def prepare(data: Path, model: Model | None) -> World:
+    world = World(data, model)
+    _ = world.drawing  # made now, so nobody has to wait for it
+    return world
 
 
 async def watch(app: FastAPI) -> None:
@@ -81,31 +91,46 @@ async def wake(app: FastAPI) -> None:
         log.warning("The model on this computer didn't start, so it's not used.")
 
 
+def dates(path: Path) -> tuple[str, str]:
+    """The first and last day of a schedule file."""
+    schedule = Schedule(path)
+    schedule.db.close()
+    return schedule.first_day, schedule.last_day
+
+
+def begins(first_day: str) -> float:
+    """When to change to a schedule: early on its first morning, after last night's buses."""
+    return day_start(date(int(first_day[:4]), int(first_day[4:6]), int(first_day[6:]))) + 4 * 3600
+
+
 async def renew(app: FastAPI) -> None:
-    """Get the next schedule before this one ends."""
+    """Get the next schedule before this one ends. It's often published days before it begins."""
     while True:
-        tomorrow = datetime.now(TORONTO).date() + timedelta(days=1)
-        if not app.state.world.schedule.covers(tomorrow):
+        now, wait, old = datetime.now(TORONTO), 6 * 3600, app.state.world
+        if not old.schedule.covers(now.date() + timedelta(days=1)):
             try:
-                async with httpx.AsyncClient(timeout=60, follow_redirects=True) as client:
-                    fresh = await update.schedule(client, "schedule.new.db")
-                    old = app.state.world
-                    ends = Schedule(fresh)
-                    better = ends.last_day > old.schedule.last_day
-                    ends.db.close()
-                if better:
-                    old.schedule.db.close()
-                    fresh.replace(DATA / "schedule.db")
-                    app.state.world = await asyncio.to_thread(World, DATA, app.state.model)
+                fresh = DATA / "schedule.new.db"
+                if not fresh.exists() or dates(fresh)[1] <= old.schedule.last_day:
+                    async with httpx.AsyncClient(timeout=60, follow_redirects=True) as client:
+                        fresh = await update.schedule(client, fresh.name)
+                first, last = dates(fresh)
+                if last > old.schedule.last_day:
+                    left = begins(first) - now.timestamp()
+                    if left <= 0:
+                        old.schedule.db.close()
+                        fresh.replace(DATA / "schedule.db")
+                        app.state.world = await asyncio.to_thread(prepare, DATA, app.state.model)
+                    else:
+                        wait = min(wait, left + 1)
             except Exception as error:  # noqa: BLE001
                 log.warning("no new schedule yet: %s", type(error).__name__)
-        await asyncio.sleep(6 * 3600)
+        await asyncio.sleep(wait)
 
 
 @asynccontextmanager
 async def running(app: FastAPI):
     app.state.model = Model.from_settings()
-    app.state.world = await asyncio.to_thread(World, DATA, app.state.model)
+    app.state.world = await asyncio.to_thread(prepare, DATA, app.state.model)
     app.state.asked = defaultdict(deque)
     app.state.local = LocalModel(DATA / "model")
     jobs = [asyncio.create_task(watch(app)), asyncio.create_task(renew(app))]
@@ -171,8 +196,10 @@ def drawing(request: Request) -> Response:
 
 
 @app.get("/vehicles.json")
-def vehicles(request: Request) -> dict:
+def vehicles(request: Request, response: Response) -> dict:
     city: City = request.app.state.world.city
+    # A shared cache can give everybody the same copy for a moment. Browsers don't keep it.
+    response.headers["Cache-Control"] = "max-age=0, s-maxage=10"
     return {
         "at": city.at,
         "fresh": city.fresh(time.time()),

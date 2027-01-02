@@ -12,7 +12,8 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["playwright>=1.49", "pytest>=8", "ruff>=0.8"]
+aws = ["boto3>=1.35", "mangum>=0.19"]
+dev = ["boto3>=1.35", "cfn-lint>=1.64", "mangum>=0.19", "playwright>=1.49", "pytest>=8", "ruff>=0.8"]
 learn = ["scikit-learn>=1.5"]
 
 [build-system]

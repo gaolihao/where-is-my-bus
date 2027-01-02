@@ -1,5 +1,6 @@
 """The page in a real browser, with the made-up city."""
 
+import hashlib
 import os
 import socket
 import threading
@@ -92,3 +93,10 @@ def test_the_last_one(page):
     ask(page, "last 501 at queen and spadina")
     page.wait_for_selector(".board li")
     assert "12:30 am" in page.inner_text(".board")
+
+
+def test_a_question_carries_the_fingerprint_that_amazon_checks(page):
+    with page.expect_request("**/ask") as sent:
+        ask(page, "last 501 at queen and spadina")
+    body = sent.value.post_data_buffer
+    assert sent.value.headers["x-amz-content-sha256"] == hashlib.sha256(body).hexdigest()

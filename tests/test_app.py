@@ -4,13 +4,14 @@ import asyncio
 import json
 import sqlite3
 from contextlib import closing
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
 from bus import app as server
+from bus.clock import TORONTO
 from bus.drawing import thin
 from bus.rules import Rules
 
@@ -69,6 +70,47 @@ def test_the_map(site):
 def test_thinning_keeps_the_corners():
     line = [(0, 0), (0, 1), (0.001, 2), (0, 3), (3, 3)]
     assert thin(line, 0.01) == [(0, 0), (0, 3), (3, 3)]
+
+
+def test_the_next_schedule_waits_for_its_first_day(schedule, tmp_path, monkeypatch):
+    source = Path(schedule.db.execute("PRAGMA database_list").fetchone()[2])
+    (tmp_path / "schedule.db").write_bytes(source.read_bytes())
+    monkeypatch.setattr(server, "DATA", tmp_path)
+    last = datetime.strptime(schedule.last_day, "%Y%m%d").replace(hour=21, tzinfo=TORONTO)
+    downloads, waits = [], []
+
+    async def download(client, name):
+        downloads.append(name)
+        fresh = tmp_path / name
+        fresh.write_bytes(source.read_bytes())
+        begins = f"{last + timedelta(days=1):%Y%m%d}"
+        with closing(sqlite3.connect(fresh)) as db, db:
+            db.execute("UPDATE about SET first_day = ?, last_day = '20270301'", (begins,))
+        return fresh
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, zone=None):
+            return last + timedelta(seconds=sum(waits))
+
+    class Stop(Exception):
+        pass
+
+    async def sleep(seconds):
+        waits.append(seconds)
+        if server.app.state.world.schedule.last_day == "20270301":
+            raise Stop
+        assert len(waits) < 5
+
+    monkeypatch.setattr(server.update, "schedule", download)
+    monkeypatch.setattr(server, "datetime", Clock)
+    monkeypatch.setattr(server.asyncio, "sleep", sleep)
+    server.app.state.model = None
+    server.app.state.world = server.World(tmp_path, None)
+    with pytest.raises(Stop):
+        asyncio.run(server.renew(server.app))
+    assert downloads == ["schedule.new.db"]  # only once
+    assert 7 * 3600 <= sum(waits[:-1]) < 7 * 3600 + 5  # 9 pm until 4 am
 
 
 def test_the_next_schedule_takes_over_by_itself(schedule, tmp_path, monkeypatch):

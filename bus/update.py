@@ -14,26 +14,30 @@ CATALOGUE = "https://ckan0.cf.opendata.inter.prod-toronto.ca/api/3/action/packag
 DATA = Path(__file__).resolve().parent.parent / "data"
 
 
-async def schedule(client: httpx.AsyncClient, name: str = "schedule.db") -> Path:
+async def schedule(
+    client: httpx.AsyncClient, name: str = "schedule.db", folder: Path = DATA
+) -> Path:
     reply = await client.get(CATALOGUE, params={"id": "merged-gtfs-ttc-routes-and-schedules"})
     url = next(r["url"] for r in reply.json()["result"]["resources"] if r["format"] == "ZIP")
-    with tempfile.TemporaryDirectory() as folder:
-        zipped = Path(folder) / "schedule.zip"
+    with tempfile.TemporaryDirectory() as temporary:
+        zipped = Path(temporary) / "schedule.zip"
         async with client.stream("GET", url) as body:
             body.raise_for_status()
             with zipped.open("wb") as out:
                 async for part in body.aiter_bytes(1 << 20):
                     out.write(part)
         print("Building the schedule file. This takes about a minute.")
-        await asyncio.to_thread(load, zipped, DATA / name)
+        await asyncio.to_thread(load, zipped, folder / name)
     print("Schedule ready.")
-    return DATA / name
+    return folder / name
 
 
-async def rules(client: httpx.AsyncClient, pages: list[str] | None = None) -> None:
+async def rules(
+    client: httpx.AsyncClient, pages: list[str] | None = None, folder: Path = DATA
+) -> None:
     """Read the pages, or only some of them. A page that can't be read stays as it was."""
     known: dict[str, list] = {}
-    for p in Rules.open(DATA / "rules.json").passages:
+    for p in Rules.open(folder / "rules.json").passages:
         known.setdefault(p.link, []).append(p)
     for path in [f"/{p.strip('/')}" for p in pages or PAGES]:
         try:
@@ -53,7 +57,7 @@ async def rules(client: httpx.AsyncClient, pages: list[str] | None = None) -> No
     passages = [p for link in sorted(known, key=lambda k: order.get(k, 99)) for p in known[link]]
     unique = {p.text: p for p in reversed(passages)}
     if unique:
-        Rules(reversed(unique.values())).save(DATA / "rules.json")
+        Rules(reversed(unique.values())).save(folder / "rules.json")
     print(f"{len(unique)} passages.")
 
 
